@@ -1,4 +1,4 @@
-/* 首页布局全部在 app.wxss 的 .screen/.stack 里，这里只留细调 */
+/* 首页布局主体在 app.wxss 的 .screen/.stack 里，这里补首页特有的部分 */
 .avatar-sm {
   width: 64rpx;
   height: 64rpx;
@@ -13,3 +13,100 @@
   justify-content: center;
 }
 .lan-dot { font-size: 22rpx; color: #5fd08a; margin-right: 8rpx; }
+
+/* 欢迎页骨架：顶部标签栏 + 下面内容区。
+   不复用 .screen —— 那套是「整页居中」，标签栏会被一起居中。 */
+.page {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: #0b0c0e;
+  box-sizing: border-box;
+}
+.tabwrap {
+  flex: 0 0 auto;
+  width: 100%;
+}
+.inner {
+  flex: 1 1 auto;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  /* 关键：stretch 而不是 center。
+     center 会让每个卡片按自身内容宽度收缩，出现「越往下越窄」。
+     stretch 让它们一律撑满内容区宽度；文字居中由各自的 text-align 管。 */
+  align-items: stretch;
+  justify-content: center;
+  padding: 48rpx 40rpx;
+  box-sizing: border-box;
+  overflow-y: auto;
+}
+
+/* 卡片撑满，但「重新配置连接」这种次要按钮保持紧凑居中，不要跟着拉满 */
+.inner > .btn-ghost {
+  align-self: center;
+  min-width: 320rpx;
+}
+
+/* ---- 已连上的电脑：主视觉 ---- */
+.dev-main {
+  margin-top: 8rpx;
+  padding: 30rpx 28rpx;
+  background: #121418;
+  border: 1rpx solid #23272e;
+  border-radius: 20rpx;
+  box-sizing: border-box;
+}
+.dev-name {
+  font-size: 34rpx;
+  font-weight: 700;
+  color: #e8eaed;
+  margin-left: 10rpx;
+}
+.dev-state {
+  font-size: 20rpx;
+  color: #6b7178;
+  margin-left: auto;
+}
+
+/* ---- 展开后的链路选择 ---- */
+.route-panel { margin-top: 14rpx; }
+.route-item {
+  margin-top: 12rpx;
+  padding: 24rpx 26rpx;
+  border: 1rpx solid #23272e;
+  border-radius: 16rpx;
+  background: #0f1114;
+  box-sizing: border-box;
+}
+.route-item.on {
+  border-color: #5fd08a;
+  background: #10171a;
+}
+/* 不同网段：变暗且不响应点击（wxml 里 pickLan 也会再拦一次） */
+.route-item.off {
+  opacity: 0.45;
+}
+.route-name {
+  font-size: 28rpx;
+  color: #e8eaed;
+  margin-right: auto;
+}
+
+/* ---- 窗口列表 ---- */
+.sec-title {
+  margin-top: 36rpx;
+  margin-bottom: 6rpx;
+  font-size: 22rpx;
+  color: #6b7178;
+  letter-spacing: 1rpx;
+}
+.sess-row { margin-top: 12rpx; }
+.sess-name {
+  font-size: 28rpx;
+  color: #e8eaed;
+  margin-right: auto;
+}
+
+/* ---- 新建窗口选择页 ---- */
+.pick-card { margin-top: 24rpx; padding: 40rpx 30rpx; }

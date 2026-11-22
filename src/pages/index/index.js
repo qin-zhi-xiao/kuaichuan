@@ -1,4 +1,5 @@
 var relay = require('../../utils/relay.js');
+var net = require('../../utils/net.js');
 
 var SETUP_KEY = 'kc_setup_done';
 
@@ -16,6 +17,7 @@ Page({
     lanOk: false,
     lanTesting: false,
     chosenCode: '',
+    confirmCode: '',
     online: false,
     connectedName: '',
     agentCount: 0,
@@ -24,10 +26,19 @@ Page({
     hint: '',
     cloudMsg: '检测中…',
     shell: 'gitbash',
-    shellLabel: 'Git Bash'
+    shellLabel: 'Git Bash',
+    // 新建窗口模式：从「+」进来，只做选择，不显示已连上的电脑
+    pickMode: false,
+    // 已连上的电脑卡片展开状态 + 走哪条路
+    devOpen: false,
+    route: 'cloud',
+    routeLabel: '云端中转',
+    sessions: [],
+    // 「配置连接」页：我名下已配过的电脑（来自云端 devices）
+    myDevices: []
   },
 
-  onLoad: function () {
+  onLoad: function (options) {
     // 退到未登录态时，先让用户选登录方式
     var user = require('../../utils/user.js');
     if (user.isSignedOut() || !user.isLoggedIn()) {
@@ -39,25 +50,114 @@ Page({
     var done = wx.getStorageSync(SETUP_KEY) === true;
     var savedShell = wx.getStorageSync('kc_shell') || 'gitbash';
     var savedLabel = { gitbash: 'Git Bash', cmd: 'CMD', powershell: 'PowerShell' }[savedShell] || savedShell;
+    var pick = !!(options && options.new);
     this.setData({
       code: code,
       chosenCode: code,
       mock: relay.isMock(),
       shell: savedShell,
       shellLabel: savedLabel,
+      pickMode: pick,
       stage: done && code ? 'home' : 'setup'
     });
+    this.loadSessions();
     this.loadLan();
     this.refresh();
+    this.startWatch();
     var self = this;
     relay.cloudProbe().then(function (r) {
       self.setData({ cloudMsg: (r.ok ? '' : '✗ ') + r.msg });
     });
   },
 
+  // ---- 窗口列表 ----
+  loadSessions: function () {
+    var s = wx.getStorageSync('kc_sessions');
+    if (!Array.isArray(s)) s = [];
+    this.setData({ sessions: s });
+  },
+
+  openSession: function (e) {
+    var id = e.currentTarget.dataset.id;
+    var type = e.currentTarget.dataset.type || 'terminal';
+    wx.redirectTo({ url: '/pages/' + type + '/' + type + '?sid=' + id });
+  },
+
+  backHome: function () {
+    wx.redirectTo({ url: '/pages/index/index' });
+  },
+
+  // 新建窗口：分配新 sid，写进标签列表，直接进那个窗口
+  newWindow: function (type) {
+    var s = wx.getStorageSync('kc_sessions');
+    if (!Array.isArray(s)) s = [];
+    var n = s.filter(function (x) { return x.type === type; }).length + 1;
+    var sid = 's' + Date.now().toString(36) + Math.floor(Math.random() * 100).toString(36);
+    var item = {
+      type: type,
+      id: type === 'terminal' ? sid : ('a_' + sid),
+      title: (type === 'terminal' ? '终端' : '智能体') + ' ' + n
+    };
+    s.push(item);
+    wx.setStorageSync('kc_sessions', s);
+    wx.redirectTo({ url: '/pages/' + type + '/' + type + '?sid=' + item.id });
+  },
+
+  pickNewTerminal: function () { this.newWindow('terminal'); },
+  pickNewAgent: function () { this.newWindow('agent'); },
+
+  // ---- 已连上的电脑卡片：展开选链路 ----
+  toggleDev: function () {
+    this.setData({ devOpen: !this.data.devOpen });
+  },
+  pickLan: function () {
+    if (!this.data.lanOk) {
+      wx.showToast({ title: '手机和电脑不在同一网段', icon: 'none' });
+      return;
+    }
+    this.setData({ route: 'lan', routeLabel: '局域网直连', devOpen: false });
+    try { wx.setStorageSync('kc_route', 'lan'); } catch (e) {}
+  },
+  pickCloud: function () {
+    this.setData({ route: 'cloud', routeLabel: '云端中转', devOpen: false });
+    try { wx.setStorageSync('kc_route', 'cloud'); } catch (e) {}
+  },
+
+  onShow: function () {
+    // 从「+」回来或者关掉窗口回来，列表要重新读
+    this.loadSessions();
+    this.loadLan();
+  },
+
+  onUnload: function () {
+    net.stopLanWatch();
+  },
+
+  // 后台每 5 秒探一次局域网。展开卡片那一瞬间没连上、后来连上了也要能选；
+  // 已经连着的突然断了要能在界面上看到（终端页另有提示）。
+  startWatch: function () {
+    var self = this;
+    if (this._watching) return;
+    this._watching = true;
+    net.onChange(function (mode) {
+      var ok = mode === 'lan';
+      // 正在用直连、网断了：自动切回云端中转并告诉用户，
+      // 不然他会一直卡在「发出去没反应」上。
+      if (!ok && self.data.route === 'lan') {
+        self.setData({ route: 'cloud', routeLabel: '云端中转', lanOk: false });
+        try { wx.setStorageSync('kc_route', 'cloud'); } catch (e) {}
+        wx.showToast({ title: '局域网断开，已切云端中转', icon: 'none' });
+      }
+      if (ok === self.data.lanOk) return;
+      self.setData({ lanOk: ok });
+    });
+    net.startLanWatch(5000);
+  },
+
   onShow: function () {
     this.loginUser();
     if (this.data.stage === 'home') this.refresh();
+    else this.loadMyDevices();
     // 从 shell 选择页返回时同步显示
     var saved = wx.getStorageSync('kc_shell') || 'gitbash';
     var label = { gitbash: 'Git Bash', cmd: 'CMD', powershell: 'PowerShell' }[saved] || saved;
@@ -66,6 +166,20 @@ Page({
     }
   },
 
+  // 「配置连接」页要显示的：我名下已经配过的电脑
+  loadMyDevices: function () {
+    var self = this;
+    relay.listDevices().then(function (list) {
+      self.setData({ myDevices: list || [] });
+    }).catch(function () {
+      self.setData({ myDevices: [] });
+    });
+  },
+
+  goAddDev: function () { this.setData({ stage: 'add' }); },
+
+  backSetup: function () { this.setData({ stage: 'setup' }); },
+
   isChosen: function (code) {
     return code === this.data.chosenCode;
   },
@@ -73,10 +187,17 @@ Page({
 
   // ---- 局域网直连配置 ----
   loadLan: function () {
-    var net = require('../../utils/net.js');
+    var saved = '';
+    try { saved = wx.getStorageSync('kc_route') || ''; } catch (e) {}
+    var ok = net.lanOk();
+    var route = saved || (ok ? 'lan' : 'cloud');
+    if (route === 'lan' && !ok) route = 'cloud';
     this.setData({
       lanHost: net.getLanHost(),
-      lanToken: net.getLanToken()
+      lanToken: net.getLanToken(),
+      lanOk: ok,
+      route: route,
+      routeLabel: route === 'lan' ? '局域网直连' : '云端中转'
     });
   },
 
@@ -114,10 +235,35 @@ Page({
   },
   refresh: function () {
     var self = this;
+    var user = require('../../utils/user.js');
     relay.listDevices().then(function (list) {
       var chosen = self.data.chosenCode || relay.getDeviceCode();
       var hit = null;
       for (var i = 0; i < list.length; i++) if (list[i].deviceCode === chosen) hit = list[i];
+
+      // 曾经连上、现在名下没有它了 = 被解绑（或被别的账号接手）。
+      // 光看列表是「0 台」不够，本地还存着配对码和局域网地址，
+      // 不清掉的话首页照样显示在线、照样能直连——解绑等于没生效。
+      if (!hit && chosen && self.data.stage === 'home') {
+        try {
+          wx.removeStorageSync('kc_device_code');
+          net.setLanHost('');
+          net.setLanToken('');
+        } catch (e) {}
+        self.setData({
+          stage: 'setup',
+          online: false,
+          connectedName: '',
+          agentCount: 0,
+          chosenCode: '',
+          code: '',
+          lanOk: false,
+          lanAuto: false,
+          hint: '这台电脑已经解绑了，重新用配对码接入'
+        });
+        return;
+      }
+
       self.setData({
         devices: list,
         online: !!hit,
@@ -127,6 +273,49 @@ Page({
       });
       // 顺手试一下能不能直连局域网，通了就自动配上，不用用户填地址
       self.autoLan(list);
+      // 名下没有电脑时，看看云端有没有「等着认领」的：有就自动接上
+      if (!list.length && !self._autoClaiming) self.autoClaim();
+    });
+  },
+
+  // 自动认领：云端把「未归属 + 有确认码」的电脑下发给已登录账号，
+  // 这里替用户把配对和确认码一起提交，用户不用抄任何数字。
+  autoClaim: function () {
+    var self = this;
+    if (this._autoClaiming) return;
+    this._autoClaiming = true;
+    var user = require('../../utils/user.js');
+
+    relay.unclaimedDevices().then(function (pending) {
+      if (!pending.length) { self._autoClaiming = false; return; }
+      var d = pending[0];
+      return user.ensureLogin().then(function () {
+        return relay.claimDevice(d.deviceCode, d.confirmCode);
+      }).then(function () {
+        self._autoClaiming = false;
+        var code = d.deviceCode;
+        relay.setDeviceCode(code);
+        relay.setMock(false);
+        self.setData({
+          chosenCode: code, code: code, online: true,
+          connectedName: d.name || code, mock: false,
+          hint: '已自动接入：' + (d.name || code)
+        });
+        wx.showToast({ title: '已自动接入电脑', icon: 'success' });
+        return relay.listDevices().then(function (list) {
+          self.setData({
+            devices: list,
+            agentCount: ((list[0] || {}).agents || []).length
+          });
+          self.autoLan(list);
+        });
+      }).catch(function (e) {
+        self._autoClaiming = false;
+        // 认领失败（确认码过期 / 已被别人绑）不打扰用户，留着手动填配对码那条路
+        self.setData({ hint: (e && e.message) || '自动接入失败，可手动填配对码' });
+      });
+    }).catch(function () {
+      self._autoClaiming = false;
     });
   },
 
@@ -225,14 +414,20 @@ Page({
     // 直接绑定到当前账号并进主页；联网校验交给后台，不挡路
     wx.showLoading({ title: '正在连接…' });
     var user = require('../../utils/user.js');
+    var bindWhy = '';
     user.ensureLogin().then(function () {
-      return relay.claimDevice(code);
-    }).catch(function () {
-      // 绑定失败（比如设备已被别人绑）不阻塞进入，只是不进我的设备列表
+      return relay.claimDevice(code, self.data.confirmCode || '');
+    }).catch(function (e) {
+      // 绑定失败（设备已被别人绑、确认码不对）不阻塞进入，但必须让用户知道，
+      // 否则这台电脑永远不进「我的设备」，下次打开又得重新配对。
+      bindWhy = (e && e.message) || String(e);
     }).then(function () {
       wx.hideLoading();
       wx.setStorageSync(SETUP_KEY, true);
-      self.setData({ testing: false, stage: 'home', hint: '' });
+      self.setData({
+        testing: false, stage: 'home',
+        hint: bindWhy ? ('已连上，但没绑到账号：' + bindWhy) : ''
+      });
       self.refresh();
     });
   },
@@ -241,6 +436,10 @@ Page({
     var v = (e.detail.value || '').trim();
     this.setData({ code: v, chosenCode: v });
     relay.setDeviceCode(v);
+  },
+
+  onConfirmCode: function (e) {
+    this.setData({ confirmCode: (e.detail.value || '').trim() });
   },
 
   testConnection: function () {
@@ -263,7 +462,8 @@ Page({
     }
 
     // 真实模式：发一条 echo，等电脑回话——这才是真的连通测试
-    relay.run('echo kc-ping').then(function (rec) {
+    // 带 confirmCode：设备还没归属时云端靠它判断「这人手里有确认码」，否则会死锁
+    relay.run('echo kc-ping', this.data.confirmCode || '').then(function (rec) {
       self.finishTest(rec, code);
     });
   },
@@ -277,73 +477,45 @@ Page({
       if (r.status === 'done') {
         clearInterval(timer);
         wx.setStorageSync(SETUP_KEY, true);
-        // 配对成功就把这台电脑绑到当前账号名下，之后只在自己这里可见
+        // 配对成功就把这台电脑绑到当前账号名下，之后只在自己这里可见。
+        // 绑定失败必须说出来 —— 以前这里 catch 是空的，云端没绑上界面照样显示「已连接」，
+        // 用户以为好了，下次进来设备又不见了。
         var user = require('../../utils/user.js');
+        var bound = false;
+        var bindWhy = '';
         user.ensureLogin().then(function () {
-          return relay.claimDevice(code);
-        }).catch(function () {}).then(function () {
+          return relay.claimDevice(code, self.data.confirmCode || '');
+        }).then(function () {
+          bound = true;
+        }).catch(function (e) {
+          bindWhy = (e && e.message) || String(e);
+        }).then(function () {
           self.setData({
             testing: false,
             stage: 'home',
             online: true,
             connectedName: self.data.connectedName || ('电脑 ' + code),
-            hint: ''
+            hint: bound ? '' : ('已连上，但没绑到账号：' + bindWhy)
           });
         });
       } else if (r.status === 'error' || r.status === 'timeout' || tries > 25) {
         clearInterval(timer);
+        // 别再统一吞成「没回话」了 —— 云端拒绝、云函数报错、超时是三种完全不同的故障，
+        // 具体原因一直在 rec.stderr 里，直接摊给用户看，省得来回猜。
+        var why = (r.stderr || '').trim();
+        if (!why) {
+          why = r.status === 'timeout' || tries > 25
+            ? '等了 20 秒没有电脑回应，确认电脑端 kuaichuan.exe 在跑'
+            : '电脑没回话（原因未知）';
+        }
         self.setData({
           testing: false,
-          hint: '电脑没回话。确认 kuaichuan.exe 在跑（云模式），或先点「先用模拟」'
+          hint: '✗ ' + why
         });
       }
     }, 800);
   },
 
-  testConnectionOld: function () {
-    var self = this;
-    var code = (this.data.chosenCode || this.data.code || '').trim();
-    if (!code) {
-      this.setData({ hint: '先选一台电脑，或手动填配对码' });
-      return;
-    }
-    this.setData({ testing: true, hint: '正在测试…' });
-    relay.setDeviceCode(code);
-
-    relay.listDevices().then(function (list) {
-      var hit = null;
-      for (var i = 0; i < list.length; i++) if (list[i].deviceCode === code) hit = list[i];
-      var fresh = false;
-      if (hit && hit.lastSeen) {
-        var ts = typeof hit.lastSeen === 'number' ? hit.lastSeen : Number(hit.lastSeen);
-        fresh = (Date.now() - ts) < 180000;
-      }
-      if (hit && fresh) {
-        wx.setStorageSync(SETUP_KEY, true);
-        self.setData({
-          testing: false,
-          stage: 'home',
-          online: true,
-          connectedName: hit.name || code,
-          agentCount: (hit.agents || []).length
-        });
-      } else if (hit) {
-        wx.setStorageSync(SETUP_KEY, true);
-        self.setData({
-          testing: false,
-          stage: 'home',
-          online: true,
-          connectedName: hit.name || code,
-          agentCount: (hit.agents || []).length
-        });
-      } else if (self.data.mock) {
-        wx.setStorageSync(SETUP_KEY, true);
-        self.setData({ testing: false, stage: 'home', online: false, connectedName: '模拟模式' });
-      } else {
-        self.setData({ testing: false, hint: '没找到这台电脑。确认 exe 在运行，或先点「先用模拟」' });
-      }
-    });
-  },
 
   toggleMock: function () {
     var v = !this.data.mock;

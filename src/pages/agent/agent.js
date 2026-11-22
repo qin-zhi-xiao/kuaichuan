@@ -57,15 +57,35 @@ Page({
   },
 
   onLoad: function (options) {
-    this.setData({ sid: (options && options.sid) || 'a1' });
-    var saved = wx.getStorageSync(STORE);
-    if (saved && saved.length) {
+    var tabSid = (options && options.sid) || '';
+    var saved = wx.getStorageSync(STORE) || [];
+    var pick = null;
+    // 标签带 sid 时，优先打开「和这个标签同一个 id」的对话。
+    // 以前不管点哪个 Agent 标签都只显示 saved[0]，
+    // 所以多个标签看起来是同一个窗口 —— 那才是「任务栏摆设」。
+    if (tabSid) {
+      for (var i = 0; i < saved.length; i++) {
+        if (saved[i].id === tabSid) { pick = saved[i]; break; }
+      }
+      if (!pick) {
+        // 这个标签是新的：给它建一条对话，id 就用标签的 sid
+        pick = { id: tabSid, agent: '', preview: '', messages: [] };
+        saved = saved.concat([pick]);
+        wx.setStorageSync(STORE, saved);
+      }
+    } else {
+      pick = saved[0] || null;
+    }
+    this.setData({ sid: tabSid || 'a1' });
+    if (pick) {
       this.setData({
         sessions: saved,
-        currentId: saved[0].id,
-        currentAgent: saved[0].agent,
-        messages: saved[0].messages || []
+        currentId: pick.id,
+        currentAgent: pick.agent || '',
+        messages: pick.messages || []
       });
+    } else {
+      this.setData({ sessions: saved });
     }
     this.loadAgents();
   },

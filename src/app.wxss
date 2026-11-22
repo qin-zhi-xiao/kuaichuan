@@ -15,6 +15,24 @@ page {
   padding: 48rpx 40rpx;
   box-sizing: border-box;
 }
+/* 带顶部标签栏的页面：标签栏必须贴顶。
+   .screen 是 justify-content:center 的纵向 flex，第一个子元素 kctabs
+   会被一起垂直居中，跑到「今天如何开始」上面去。这里把它按顶对齐，
+   内容区自己撑开并居中。 */
+.screen.has-tabs {
+  justify-content: flex-start;
+  align-items: stretch;
+  padding: 0;
+}
+.screen.has-tabs > .stack {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 48rpx 40rpx;
+  box-sizing: border-box;
+}
 .stack { width: 100%; max-width: 560rpx; }
 
 .title-lg { font-size: 48rpx; font-weight: 600; letter-spacing: 2rpx; text-align: center; }

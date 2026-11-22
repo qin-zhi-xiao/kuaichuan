@@ -113,6 +113,31 @@ function lanRequest(path, method, data) {
 }
 
 
+// ---- 持续探测 ----
+// 只靠「用户展开卡片的瞬间探一次」会漏掉两种情况：
+//   1. 展开时没连上，后来连上了，用户选不了局域网
+//   2. 已经进入终端了，WiFi 断了，界面还以为是直连
+// 所以后台按固定间隔探一次，状态变化通过 onChange 广播。
+var watchTimer = null;
+var WATCH_MS = 5000;
+
+function lanOk() { return !!lanCache.ok; }
+
+function startLanWatch(intervalMs) {
+  if (watchTimer) return;
+  var ms = intervalMs || WATCH_MS;
+  function tick() {
+    if (!lanBase()) return;               // 没配地址就不用探
+    probeLan().then(function () {}).catch(function () {});
+  }
+  tick();
+  watchTimer = setInterval(tick, ms);
+}
+
+function stopLanWatch() {
+  if (watchTimer) { clearInterval(watchTimer); watchTimer = null; }
+}
+
 // ---- 自动发现 ----
 // 电脑在心跳里上报了局域网 IP，手机逐个试连，
 // 通了就自动配上，用户不用手输地址和令牌。
@@ -186,5 +211,8 @@ module.exports = {
   modeLabel: modeLabel,
   onChange: onChange,
   lanRequest: lanRequest,
-  autoDiscover: autoDiscover
+  autoDiscover: autoDiscover,
+  lanOk: lanOk,
+  startLanWatch: startLanWatch,
+  stopLanWatch: stopLanWatch
 };

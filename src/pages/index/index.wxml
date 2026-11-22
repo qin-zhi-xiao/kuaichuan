@@ -1,5 +1,51 @@
-<!-- 第一阶段：配置（首次打开占满全屏） -->
-<view class="screen" wx:if="{{stage === 'setup'}}">
+<!-- 新建窗口：从「+」进来的选择页 -->
+<view class="page" wx:if="{{pickMode}}">
+  <view class="tabwrap"><kctabs active="status" /></view>
+  <view class="inner">
+    <view class="title-lg" style="text-align:center">新建窗口</view>
+    <view class="sub" style="text-align:center;margin-top:12rpx">每开一个窗口，电脑上就是一条独立的会话</view>
+
+    <view class="box box-press pick-card" bindtap="pickNewTerminal">
+      <view class="title-md">终端</view>
+      <view class="sub" style="margin-top:10rpx">一条独立的 shell，自己的目录和变量，互不干扰</view>
+    </view>
+
+    <view class="box box-press pick-card" bindtap="pickNewAgent">
+      <view class="title-md">智能体</view>
+      <view class="sub" style="margin-top:10rpx">和电脑上的 Claude / Codex / Hermes / DSH 对话</view>
+    </view>
+
+    <view class="btn-ghost" style="margin-top:36rpx" bindtap="backHome">取消</view>
+  </view>
+</view>
+
+<!-- 添加设备：从「配置连接」页点进来的二级视图 -->
+<view class="screen" wx:elif="{{stage === 'add'}}">
+  <view class="stack">
+    <view class="row" style="justify-content:flex-start;align-items:center;margin-bottom:8rpx">
+      <view class="btn-ghost" style="min-width:0;padding:10rpx 22rpx" bindtap="backSetup">‹ 返回</view>
+    </view>
+
+    <view class="title-lg">添加设备</view>
+    <view class="sub" style="text-align:center;margin-top:14rpx">
+      在电脑上运行 kuaichuan.exe，控制台会显示配对码和动态确认码
+    </view>
+
+    <input class="input" style="margin-top:24rpx" placeholder="配对码"
+           placeholder-class="input-ph" value="{{code}}" bindinput="onCode"/>
+
+    <input class="input" style="margin-top:14rpx" placeholder="绑定确认码（控制台上的 6 位）"
+           placeholder-class="input-ph" value="{{confirmCode}}" bindinput="onConfirmCode"/>
+
+    <view class="btn-primary" style="margin-top:24rpx" bindtap="testConnection">
+      {{testing ? '正在连接…' : '连接'}}
+    </view>
+
+    <view class="sub" style="text-align:center;margin-top:18rpx;font-size:22rpx">{{hint}}</view>
+  </view>
+</view>
+<!-- 第二段：配置连接（还没连过任何电脑时） -->
+<view class="screen" wx:elif="{{stage === 'setup'}}">
   <view class="stack">
     <view class="row" style="justify-content:flex-end;align-items:center;margin-bottom:8rpx">
       <text wx:if="{{signedOut}}" style="font-size:20rpx;color:#e0846f;margin-right:12rpx">未登录</text>
@@ -7,38 +53,28 @@
       <text wx:else style="font-size:20rpx;color:#6b7178;margin-right:12rpx">{{userName}}</text>
       <view class="avatar-sm" bindtap="goAccount" bindlongpress="devReset">{{userInitials}}</view>
     </view>
-    <view class="title-lg">连接你的电脑</view>
-    <view class="sub" style="text-align:center;margin-top:14rpx">
-      在电脑上运行 kuaichuan.exe，它会把配对码写进云端
+
+    <view class="title-lg">配置连接</view>
+    <view class="sub" style="text-align:center;margin-top:14rpx" wx:if="{{!myDevices.length}}">
+      还没有配置过电脑。在电脑上运行 kuaichuan.exe，然后点下面的「添加设备」。
     </view>
 
-    <view class="box box-press" wx:for="{{devices}}" wx:key="deviceCode"
+    <view class="box box-press" wx:for="{{myDevices}}" wx:key="deviceCode"
           data-code="{{item.deviceCode}}" data-name="{{item.name}}" bindtap="chooseDevice"
           style="margin-top:24rpx">
       <view class="row">
         <text class="mono" style="font-size:27rpx">{{item.name || '未命名电脑'}}</text>
         <text class="sub mono">{{item.deviceCode}}</text>
       </view>
-      <view class="row" style="margin-top:10rpx">
-        <text class="sub mono" style="font-size:22rpx">{{item.agents.length || 0}} 个智能体</text>
-        <text class="sub {{isChosen(item.deviceCode) ? 'state-on' : 'state-off'}}" style="font-size:22rpx">
-          {{isChosen(item.deviceCode) ? '当前' : '进入 ›'}}
-        </text>
-      </view>
     </view>
 
-    <view class="box" wx:if="{{devices.length === 0}}" style="margin-top:24rpx">
-      <text class="sub">还没有归到你名下的电脑。在电脑上跑 kuaichuan.exe，然后把配对码填到下面。</text>
-    </view>
+    <view class="btn-primary" style="margin-top:28rpx" bindtap="goAddDev">添加设备</view>
 
-    <input class="input" style="margin-top:20rpx" placeholder="或手动输入配对码"
-           placeholder-class="input-ph" value="{{code}}" bindinput="onCode"/>
 
-    <!-- 局域网：只在需要时才露出手动配置 -->
     <view class="box" style="margin-top:20rpx">
       <view class="row">
         <text style="font-size:26rpx">局域网直连</text>
-        <text class="sub" style="font-size:20rpx">{{lanOk ? '已连接' : '云端中转'}}</text>
+        <text class="sub" style="font-size:20rpx">{{lanOk ? '已连接' : '未发现'}}</text>
       </view>
 
       <block wx:if="{{lanOk}}">
@@ -68,41 +104,66 @@
       </block>
     </view>
 
-    <view class="btn-primary" style="margin-top:24rpx" bindtap="testConnection">
-      {{testing ? '正在测试…' : '测试连接'}}
-    </view>
     <view class="row" style="margin-top:16rpx">
       <view class="btn-ghost" style="flex:1" bindtap="refresh">刷新</view>
       <view style="width:16rpx"></view>
       <view class="btn-ghost" style="flex:1" bindtap="toggleMock">{{mock ? '关闭模拟' : '先用模拟'}}</view>
     </view>
     <view class="sub" style="text-align:center;margin-top:20rpx;font-size:22rpx">{{hint}}</view>
-    <view class="sub" style="text-align:center;margin-top:8rpx;font-size:20rpx;color:#5f656d">云开发：{{cloudMsg}}</view>
   </view>
 </view>
 
-<!-- 第二阶段：欢迎页（配置成功后） -->
-<view class="screen" wx:else>
-  <kctabs active="status" />
-  <view class="stack">
-    <view class="title-lg" style="text-align:center">今天如何开始？</view>
-    <view class="sub" style="text-align:center;margin-top:12rpx">
-      <text class="dot {{online ? 'dot-on' : 'dot-off'}}"></text>{{online ? connectedName : '未连接'}}
-    </view>
+<!-- 第二段：已连上电脑 -->
+<view class="page" wx:else>
+  <view class="tabwrap"><kctabs active="status" /></view>
+  <view class="inner">
 
-    <view class="box box-press" bindtap="goShell">
+    <!-- 已连上的电脑：主视觉。点它展开「走哪条路」 -->
+    <view class="dev-main" bindtap="toggleDev">
       <view class="row">
-        <view class="title-md">终端</view>
-        <text class="sub mono">{{shellLabel}} ›</text>
+        <text class="dot {{online ? 'dot-on' : 'dot-off'}}"></text>
+        <text class="dev-name">{{connectedName || '这台电脑'}}</text>
+        <text class="dev-state">{{online ? '在线' : '离线'}}</text>
       </view>
-      <view class="sub" style="margin-top:10rpx">直接发命令、看输出。智能体卡住时，这里永远是兜底。</view>
+      <view class="row" style="margin-top:10rpx">
+        <text class="sub mono" style="font-size:22rpx">{{chosenCode || code}}</text>
+        <text class="sub" style="font-size:22rpx">{{routeLabel}}</text>
+      </view>
     </view>
 
-    <view class="box box-press" bindtap="goAgent">
-      <view class="title-md">终端与智能体</view>
-      <view class="sub" style="margin-top:10rpx">
-        {{agentCount > 0 ? '这台电脑上识别到 ' + agentCount + ' 个智能体' : '和电脑上的 Claude / Codex / Hermes / DSH 对话'}}
+    <!-- 展开：选直连还是中转 -->
+    <view class="route-panel" wx:if="{{devOpen}}">
+      <view class="route-item {{route === 'lan' ? 'on' : ''}} {{lanOk ? '' : 'off'}}"
+            bindtap="pickLan">
+        <view class="row">
+          <text class="route-name">局域网直连</text>
+          <text class="sub">{{lanOk ? '可用' : '不在同一网段'}}</text>
+        </view>
+        <view class="sub" style="margin-top:6rpx;font-size:20rpx">
+          {{lanOk ? lanHost : '手机和电脑不在同一个 WiFi 时切成云端中转'}}
+        </view>
       </view>
+
+      <view class="route-item {{route === 'cloud' ? 'on' : ''}}" bindtap="pickCloud">
+        <view class="row">
+          <text class="route-name">云端中转</text>
+          <text class="sub">任何网络</text>
+        </view>
+        <view class="sub" style="margin-top:6rpx;font-size:20rpx">走云端排队转发，慢一点但一定能通</view>
+      </view>
+    </view>
+
+    <!-- 窗口列表 -->
+    <view class="sec-title">窗口</view>
+    <view class="box box-press sess-row" wx:for="{{sessions}}" wx:key="id"
+          data-id="{{item.id}}" data-type="{{item.type}}" bindtap="openSession">
+      <view class="row">
+        <text class="sess-name">{{item.title}}</text>
+        <text class="sub mono" style="font-size:20rpx">{{item.type === 'terminal' ? '终端' : 'Agent'}}</text>
+      </view>
+    </view>
+    <view class="sub" wx:if="{{sessions.length === 0}}" style="margin-top:8rpx">
+      还没有窗口。点右上角的「+」新建一个。
     </view>
 
     <view class="btn-ghost" style="margin-top:36rpx" bindtap="reconfigure">重新配置连接</view>

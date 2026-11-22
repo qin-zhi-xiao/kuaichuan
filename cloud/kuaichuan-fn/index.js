@@ -9,14 +9,23 @@ const DEV = 'devices';
 
 // 设备归属校验：已绑定设备只能由归属账号投递；未绑定设备提示先完成绑定。
 // 返回空串表示放行，否则为拒绝原因。
-async function assertDeviceOwner(deviceCode, me) {
+async function assertDeviceOwner(deviceCode, me, confirmCode) {
   if (!deviceCode) return '缺 deviceCode';
   if (!me) return '先登录后再操作设备';
   const q = encodeURIComponent(JSON.stringify({ deviceCode: deviceCode }));
   const fr = await db('GET', '/collections/' + DEV + '/documents?query=' + q + '&limit=1');
   const hit = (fr.list || [])[0];
   if (!hit) return '这台电脑还没上线，先让 exe 跑起来';
-  if (!hit.owner) return '这台电脑还没绑定账号：请在「账号」页输入绑定确认码';
+  if (!hit.owner) {
+    // 未归属 = 首次连接。这里必须放行一条测试命令，否则会死锁：
+    // 「要先绑定才能发命令」× 「要先发命令成功才能绑定」。
+    // 只放行「带对确认码」的调用：确认码是 exe 随机生成的，外人猜不到。
+    const want = String(hit.confirmCode || '');
+    const got = String(confirmCode || '');
+    if (!want) return '';                 // 云端没记确认码（老数据）：保持旧行为
+    if (got && got === want) return '';   // 带对了：放行
+    return '这台电脑还没绑定账号：请在「账号」页输入绑定确认码（电脑端窗口里那 6 位）';
+  }
   if (hit.owner !== me.uid) return '这台电脑绑定在其他账号下';
   return '';
 }
@@ -171,6 +180,79 @@ async function findUser(query) {
       const r = await db('GET', '/collections/users/documents?query=' + q + '&limit=1');
       return (r.list || [])[0] || null;
     }
+
+    // ---- 账号合并 ----
+    //
+    // 同一个人可能有两条 user 记录：一条用微信 openid 建的，一条用邮箱+密码建的，
+    // 各自拿到不同的 uid。设备挂在老 uid 下，换条路重新登录就「看不见自己的电脑」了。
+    // 这里在每次登录成功后做一次自愈：把「同 openid 或同邮箱」的其它记录并进当前这条，
+    // 连同它们名下绑定的设备一起迁过来，用户什么都不用做。
+    //
+    // 合并规则：
+    //   - 保留当前登录用的这条记录（主记录），uid 不变，token 继续有效
+    //   - 其它记录的 uid 全部改写为主记录 uid（不是删行——删行会丢掉 openid/密码）
+    //   - 设备 owner 从旧 uid 改写成主 uid
+    async function mergeAccounts(primary) {
+      const merged = [];
+      if (!primary || !primary.uid) return merged;
+      const seen = {}; seen[primary._id] = 1;
+
+      // 1) 同 openid 的其它记录
+      const probes = [];
+      if (primary.openid) probes.push({ openid: primary.openid });
+      if (primary.email) probes.push({ email: primary.email });
+      if (!probes.length) return merged;
+
+      const strays = [];
+      for (const q of probes) {
+        const enc = encodeURIComponent(JSON.stringify(q));
+        const r = await db('GET', '/collections/users/documents?query=' + enc + '&limit=10');
+        for (const row of (r.list || [])) {
+          if (seen[row._id]) continue;
+          seen[row._id] = 1;
+          if (row.banned) continue;              // 被封的账号不并进来
+          strays.push(row);
+        }
+      }
+      if (!strays.length) return merged;
+
+      // 2) 主记录缺的字段从其它记录里补上（openid / email / 密码）
+      const patch = {};
+      for (const s of strays) {
+        if (!primary.openid && s.openid) patch.openid = s.openid;
+        if (!primary.email && s.email) patch.email = s.email;
+        if (!primary.nickname && s.nickname) patch.nickname = s.nickname;
+        if (!primary.pwdHash && s.pwdHash) { patch.pwdHash = s.pwdHash; patch.pwdSalt = s.pwdSalt; }
+        if (!primary.phone && s.phone) patch.phone = s.phone;
+      }
+      if (Object.keys(patch).length) {
+        patch.mergedAt = Date.now();
+        await db('PATCH', '/collections/users/documents', {
+          query: { _id: primary._id }, data: { $set: patch },
+        });
+        Object.assign(primary, patch);
+      }
+
+      // 3) 其它记录的 uid 改写为主 uid，并把设备迁过来
+      for (const s of strays) {
+        const oldUid = s.uid;
+        if (!oldUid || oldUid === primary.uid) continue;
+        await db('PATCH', '/collections/users/documents', {
+          query: { _id: s._id },
+          data: { $set: { uid: primary.uid, mergedFrom: oldUid, mergedAt: Date.now() } },
+        });
+        const dq = encodeURIComponent(JSON.stringify({ owner: oldUid }));
+        const dr = await db('GET', '/collections/' + DEV + '/documents?query=' + dq + '&limit=50');
+        for (const dev of (dr.list || [])) {
+          await db('PATCH', '/collections/' + DEV + '/documents', {
+            query: { _id: dev._id },
+            data: { $set: { owner: primary.uid } },
+          });
+          merged.push(dev.deviceCode || dev._id);
+        }
+      }
+      return merged;
+    }
     const userPublic = u => ({
       uid: u.uid || '',
       email: u.email || '',
@@ -210,7 +292,10 @@ async function findUser(query) {
       await db('PATCH', '/collections/users/documents', {
         query: { _id: u._id }, data: { $set: { lastSeen: Date.now() } },
       });
-      return { ok: true, token: issueToken(u.uid), user: userPublic(u), created: false };
+      // 同一人可能因「微信登录 / 邮箱登录」产生两条记录，登录成功后自愈合并
+      let mergedDevices = [];
+      try { mergedDevices = await mergeAccounts(u); } catch (e) { /* 合并失败不影响登录 */ }
+      return { ok: true, token: issueToken(u.uid), user: userPublic(u), created: false, merged: mergedDevices };
     }
 
     // 邮箱 + 密码登录（App / 网页端走这条）
@@ -225,7 +310,9 @@ async function findUser(query) {
       await db('PATCH', '/collections/users/documents', {
         query: { _id: u._id }, data: { $set: { lastSeen: Date.now() } },
       });
-      return { ok: true, token: issueToken(u.uid), user: userPublic(u) };
+      let mergedDevices = [];
+      try { mergedDevices = await mergeAccounts(u); } catch (e) { /* 合并失败不影响登录 */ }
+      return { ok: true, token: issueToken(u.uid), user: userPublic(u), merged: mergedDevices };
     }
 
     // ---- 手机号 + 短信验证码 ----
@@ -407,7 +494,7 @@ async function findUser(query) {
     }
     if (a === 'send') {
       const me0 = await currentUser();
-      const deny0 = await assertDeviceOwner(event.deviceCode || '', me0);
+      const deny0 = await assertDeviceOwner(event.deviceCode || '', me0, event.confirmCode);
       if (deny0) return { ok: false, error: deny0 };
       const doc = { deviceCode: event.deviceCode || '', kind: event.kind || 'shell', payload: event.payload || '',
         status: 'pending', createdAt: Date.now(), stdout: '', stderr: '', exitCode: null };
@@ -424,6 +511,16 @@ async function findUser(query) {
       const q = encodeURIComponent('{"status":"pending"}');
       const r = await db('GET', '/collections/' + CMD + '/documents?query=' + q + '&limit=' + limit);
       return { ok: true, list: r.list || [] };
+    }
+    // 临时排查用：看 commands 集合最近几条（含状态），定位「没回话」卡在哪
+    if (a === 'dbg_recent') {
+      const r = await db('GET', '/collections/' + CMD + '/documents?limit=' + (Number(event.limit) || 5));
+      const list = (r.list || []).map(d => ({
+        id: d._id, deviceCode: d.deviceCode, payload: d.payload,
+        status: d.status, stdout: d.stdout, stderr: d.stderr,
+        createdAt: numOf(d.createdAt), finishedAt: numOf(d.finishedAt),
+      }));
+      return { ok: true, list: list };
     }
     if (a === 'update') {
       if (!event.id) return { ok: false, error: 'missing id' };
@@ -457,13 +554,17 @@ async function findUser(query) {
       // 要接入一台没归属的电脑，必须手输它的配对码（见 device_claim）。
       const list = all.filter(d => uid && d.owner === uid).map(d => {
         const seen = numOf(d.lastSeen);
+        const bound = !!d.owner;
         return {
           deviceCode: d.deviceCode || '',
           name: d.alias || d.name || d.deviceCode || '',
           machineName: d.name || '',
           agents: d.agents || [],
           owner: d.owner || '',
-          mine: true,
+          mine: bound,
+          // 没绑定时 exe 会广播确认码，手机要拿它才能完成认领。
+          // 只在「未归属」时下发，绑了就不给 —— 防止已绑定设备的确认码到处流。
+          confirmCode: bound ? '' : (d.confirmCode || ''),
           lanIp: d.lanIp || '',
           lanPort: numOf(d.lanPort),
           lastSeen: seen,
@@ -482,11 +583,31 @@ async function findUser(query) {
       const fr = await db('GET', '/collections/' + DEV + '/documents?query=' + q + '&limit=1');
       const hit = (fr.list || [])[0];
       if (!hit) return { ok: false, error: '这台电脑还没上线，先让 exe 跑起来' };
-      if (hit.owner && hit.owner !== me.uid) return { ok: false, error: '这台电脑已被其他账号绑定' };
       // 绑定确认码校验：exe 未绑定时会在控制台显示 6 位确认码并随心跳上报；
       // 云端有记录就必须匹配，防止「只知道配对码」的人抢绑。
       if (hit.confirmCode && String(event.confirmCode || '') !== String(hit.confirmCode)) {
         return { ok: false, error: '绑定确认码不正确（看电脑端程序窗口）' };
+      }
+      // 已被别的账号绑着：先看看是不是「自己的另一条记录」（同 openid / 同邮箱），
+      // 是的话就地认领回来，不让用户自己去电脑端点「解除绑定」。
+      if (hit.owner && hit.owner !== me.uid) {
+        const ownerUser = await findUser({ uid: hit.owner });
+        const mine = ownerUser && (
+          (me.openid && ownerUser.openid === me.openid) ||
+          (me.email && ownerUser.email && ownerUser.email === me.email)
+        );
+        if (!mine) {
+          if (!event.force) {
+            return {
+              ok: false,
+              error: '这台电脑已被账号「' + ((ownerUser && (ownerUser.nickname || ownerUser.email)) || '其他账号') + '」绑定',
+              ownerIsOther: true,
+            };
+          }
+          return { ok: false, error: '这台电脑已被其他账号绑定' };
+        }
+        // 自己的旧记录：把那条记录并过来，设备自然跟着迁
+        try { await mergeAccounts(me); } catch (e) { /* 忽略，下面照样改 owner */ }
       }
       await db('PATCH', '/collections/' + DEV + '/documents', {
         query: { _id: hit._id },

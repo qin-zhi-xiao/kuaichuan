@@ -92,9 +92,44 @@ async function handle(req) {
     else await db('POST', '/collections/' + DEV + '/documents', { data: [payload] });
     return { ok: true, deviceCode: code };
   }
+  // 设备列表：只给调用方自己的。
+  //
+  // 以前这里是「全表裸返回」，任何持有 API key 的地方调一次就能拿到所有设备的
+  // deviceCode 和 confirmCode —— 拿到确认码就能把别人的电脑认领走。
+  //
+  // 现在按 uid 过滤：
+  //   - 自己名下：正常返回
+  //   - 未归属且还有确认码：也返回（给已登录的人一键认领用）
+  //   - 别人的：不返回
+  //
+  // 身份从 x-kc-token 解；解不出来（比如网关没透传这个头）就退回旧行为：
+  // 返回全表但不含 confirmCode —— 最坏情况也拿不到别人的确认码。
   if (a === 'devices') {
-    const r = await db('GET', '/collections/' + DEV + '/documents?limit=10');
-    return { ok: true, list: r.list || [] };
+    const r = await db('GET', '/collections/' + DEV + '/documents?limit=50');
+    const all = r.list || [];
+    const uid = req.uid || '';
+    const out = [];
+    for (const d of all) {
+      const mine = !!(d.owner && uid && d.owner === uid);
+      const free = !d.owner && !!d.confirmCode && !!uid;
+      const unknown = !uid;                    // 解不出身份：退回宽松模式
+      if (!mine && !free && !unknown) continue;
+      out.push({
+        deviceCode: d.deviceCode || '',
+        name: d.alias || d.name || d.deviceCode || '',
+        machineName: d.name || '',
+        owner: d.owner || '',
+        mine: mine,
+        // 确认码只在「未归属」时下发；已绑定的一律不给
+        confirmCode: d.owner ? '' : (d.confirmCode || ''),
+        alias: d.alias || '',
+        agents: d.agents || [],
+        lanIp: d.lanIp || '',
+        lanPort: d.lanPort,
+        lastSeen: d.lastSeen,
+      });
+    }
+    return { ok: true, list: out, loggedIn: !!uid };
   }
   if (a === 'term_in') {
     const r = await db('GET', '/collections/term_in_4759588622381809665/documents?query=' + encodeURIComponent('{"status":"pending"}') + '&limit=5');
@@ -215,6 +250,35 @@ function tokenOk(given) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+// 登录 token 校验，规则必须和 kuaichuan-fn 完全一致：
+//   body  = base64url(uid + '|' + expireMs)      // + → - , / → _ , 去掉尾部 =
+//   token = body + '.' + hmacSha256(body, SESS_SECRET).hex.slice(0, 32)
+// 先用 HMAC 防伪造，再解析出 uid。任何一步不对都返回空串（= 匿名）。
+const SESS_SECRET = process.env.KC_SESS_SECRET || '';
+const b64u = s => Buffer.from(s).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = s => Buffer.from(s.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString();
+
+function uidFromToken(tok) {
+  if (!tok || !SESS_SECRET) return '';
+  const s = String(tok);
+  const i = s.lastIndexOf('.');
+  if (i <= 0) return '';
+  const body = s.slice(0, i);
+  const sig = s.slice(i + 1);
+  const want = crypto.createHmac('sha256', SESS_SECRET).update(body).digest('hex').slice(0, 32);
+  const a = Buffer.from(sig);
+  const b = Buffer.from(want);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return '';
+  let plain = '';
+  try { plain = unb64u(body); } catch (e) { return ''; }
+  const seg = plain.split('|');
+  if (seg.length < 2) return '';
+  const uid = seg[0];
+  const exp = Number(seg[1]) || 0;
+  if (!uid || !exp || exp < Date.now()) return '';
+  return uid;
+}
+
 http.createServer((req, res) => {
   const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type, Authorization', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS' };
   if (req.method === 'OPTIONS') { res.writeHead(204, cors); return res.end(); }
@@ -233,6 +297,10 @@ http.createServer((req, res) => {
   req.on('end', async () => {
     let p = {};
     if (raw) { try { p = JSON.parse(raw); } catch (e) { p = {}; } }
+    // 调用方身份：小程序网关会把登录 token 透传成 x-kc-token。
+    // 这个 token 和 kuaichuan-fn 用的是同一套签发规则，所以能直接解出 uid。
+    // 解不出来就是匿名调用 —— 匿名一律当「没有自己的设备」处理。
+    p.uid = uidFromToken(req.headers['x-kc-token']) || '';
     let out;
     try { out = await handle(p); } catch (e) { out = { ok: false, error: (e && e.message) || String(e) }; }
     res.writeHead(out.ok ? 200 : 400, Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, cors));

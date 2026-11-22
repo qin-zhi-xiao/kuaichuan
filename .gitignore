@@ -75,3 +75,7 @@ dist/kuaichuan.exe
 .workbuddy/
 # exe 网关调用的临时请求/响应文件（运行中随时生成）
 .kc-*
+
+# 浏览器自动化工作区（本机产物）
+midscene_run/
+dist/启动快传.bat

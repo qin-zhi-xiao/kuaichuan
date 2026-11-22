@@ -172,25 +172,6 @@ Page({
     });
   },
 
-  deleteDevice: function (e) {
-    var self = this;
-    var code = e.currentTarget.dataset.code;
-    wx.showModal({
-      title: '彻底删除这台电脑？',
-      content: '会从云端抹掉记录。电脑端不受影响，但下次心跳会重新出现（未归属），需要重新用配对码接入。',
-      confirmText: '删除',
-      confirmColor: '#e0846f',
-      success: function (r) {
-        if (!r.confirm) return;
-        relay.deviceDelete(code).then(function () {
-          wx.showToast({ title: '已删除', icon: 'success' });
-          self.reloadDevices();
-        }).catch(function (err) {
-          wx.showToast({ title: (err && err.message) || '删除失败', icon: 'none' });
-        });
-      }
-    });
-  },
   renameDevice: function (e) {
     var self = this;
     var code = e.currentTarget.dataset.code;

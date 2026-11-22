@@ -27,17 +27,73 @@ function call(action, payload) {
   // 带上登录 token，云端据此解析 uid（设备归属按 uid，不按 openid）
   try { data.token = wx.getStorageSync('kc_token') || ''; } catch (e) {}
   for (var k in (payload || {})) data[k] = payload[k];
-  return wx.cloud.callFunction({ name: FN, data: data }).then(function (res) {
-    var r = (res && res.result) || {};
-    if (!r.ok) throw new Error(r.error || '云函数返回失败');
-    return r;
+
+  function once() {
+    return wx.cloud.callFunction({ name: FN, data: data }).then(function (res) {
+      var r = (res && res.result) || {};
+      if (!r.ok) {
+        var e = new Error(r.error || '云函数返回失败');
+        e.code = r.error || '';
+        throw e;
+      }
+      return r;
+    });
+  }
+
+  return once().catch(function (err) {
+    // token 失效（换设备、过期、当初没存下来）时自动重登一次再重试。
+    // 这里不引 user.js 避免循环依赖，直接调 auth —— auth 是幂等的。
+    var msg = (err && err.message) || '';
+    if (msg.indexOf('登录') < 0) throw err;
+    return wx.cloud.callFunction({ name: FN, data: { action: 'auth' } }).then(function (res) {
+      var r = (res && res.result) || {};
+      if (!r || !r.ok || !r.token) throw err;
+      wx.setStorageSync('kc_token', r.token);
+      if (r.user) wx.setStorageSync('kc_user', r.user);
+      // 拿到新 token，把请求头换掉再来一遍
+      data.token = r.token;
+      return once();
+    });
   });
 }
 
 // ---- 设备列表（电脑端 exe 心跳写进来的）----
+// 没有 token 时云函数解析不出 uid，会把列表过滤成空数组，看起来就像
+// 「这台电脑不属于你」—— 现象是账号页 0 台、解绑按钮也不出现。
+// 所以先确保有 token 再问列表。
+function ensureToken() {
+  var t = '';
+  try { t = wx.getStorageSync('kc_token') || ''; } catch (e) {}
+  if (t) return Promise.resolve(t);
+  return wx.cloud.callFunction({ name: FN, data: { action: 'auth' } }).then(function (res) {
+    var r = (res && res.result) || {};
+    if (r && r.ok && r.token) {
+      try {
+        wx.setStorageSync('kc_token', r.token);
+        if (r.user) wx.setStorageSync('kc_user', r.user);
+      } catch (e) {}
+      return r.token;
+    }
+    return '';
+  }).catch(function () { return ''; });
+}
+
 function listDevices() {
-  return call('devices', {}).then(function (r) {
+  return ensureToken().then(function () {
+    return call('devices', {});
+  }).then(function (r) {
     return r.list || [];
+  }).catch(function () {
+    return [];
+  });
+}
+
+// 拿「等待认领」的电脑：云端只把它下发给已登录账号，且带 confirmCode。
+// 手机据此自动完成认领，用户不用自己去电脑前抄确认码。
+function unclaimedDevices() {
+  return call('devices', {}).then(function (r) {
+    var all = r.list || [];
+    return all.filter(function (d) { return !d.owner && d.confirmCode; });
   }).catch(function () {
     return [];
   });
@@ -88,11 +144,19 @@ function runMock(rec) {
 }
 
 // ---- 发一条命令 ----
-function run(cmd) {
+// confirmCode 只在「设备还没归属」时用得上：首次连接要能跑通测试命令，
+// 云端才允许认领。平时传空，走常规归属校验。
+// sid = 电脑端那条 shell 会话的编号。不同 sid 是互相独立的 shell，
+// 各自保留 cd / export 状态 —— 这就是「多个终端窗口」的真身。
+function run(cmd, confirmCode, sid) {
   var id = 'c' + Date.now().toString(36) + Math.floor(Math.random() * 1000);
+  var s = String(sid || 'main');
+  // 电脑端认 @sid=xxx@ 前缀，这样中继报文不用改，也不用重新部署云函数
+  var payload = (s === 'main' ? '' : '@sid=' + s + '@') + cmd;
   var rec = {
     id: id,
     kind: 'shell',
+    sid: s,
     payload: cmd,
     status: 'pending',
     createdAt: Date.now(),
@@ -110,7 +174,37 @@ function run(cmd) {
   }
 
   updateRecord(id, { status: 'running' });
-  return call('send', { deviceCode: code, kind: 'shell', payload: cmd }).then(function (r) {
+
+  // 局域网优先：配好地址就走 HTTP 直连电脑，一次云函数都不调。
+  // 云函数有调用次数配额（教育版已经撞过 -501003 exceed request limit），
+  // 而局域网这条路不花钱、还更快。只有本地连不上时才退回云端。
+  var net = require('./net.js');
+  var lan = '';
+  try { lan = net.lanBase(); } catch (e) { lan = ''; }
+  if (lan) {
+    return net.lanRequest('/exec', 'POST', { cmd: cmd, sid: s }).then(function (r) {
+      updateRecord(id, {
+        status: r.exitCode ? 'error' : 'done',
+        stdout: r.stdout || '',
+        stderr: r.stderr || '',
+        exitCode: r.exitCode
+      });
+      return getRecord(id);
+    }).catch(function (err) {
+      return cloudRun(id, code, payload, confirmCode, '局域网不通，转云端：' + ((err && err.message) || err));
+    });
+  }
+
+  return cloudRun(id, code, payload, confirmCode, '');
+}
+
+// 云端那条老路，抽出来给 run() 兜底用
+function cloudRun(id, code, payload, confirmCode, note) {
+  if (note) updateRecord(id, { stderr: note });
+  return call('send', {
+    deviceCode: code, kind: 'shell', payload: payload,
+    confirmCode: confirmCode || ''
+  }).then(function (r) {
     updateRecord(id, { docId: r.id });
     return poll(id, r.id, 0);
   }).catch(function (err) {
@@ -240,6 +334,7 @@ module.exports = {
   termRestart: termRestart,
   agentAsk: agentAsk,
   claimDevice: claimDevice,
+  unclaimedDevices: unclaimedDevices,
   deviceRemove: deviceRemove,
   deviceDelete: deviceDelete,
   deviceRename: deviceRename,
