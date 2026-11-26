@@ -79,3 +79,9 @@ dist/kuaichuan.exe
 # 浏览器自动化工作区（本机产物）
 midscene_run/
 dist/启动快传.bat
+
+# 隧道二进制与运行期产物（体积大 / 每次都会变，不入库）
+tools/cloudflared.exe
+dist/public-url.txt
+dist/*.bak-*
+dist/*.lan
