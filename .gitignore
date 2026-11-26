@@ -85,3 +85,4 @@ tools/cloudflared.exe
 dist/public-url.txt
 dist/*.bak-*
 dist/*.lan
+dist/*.lnk
