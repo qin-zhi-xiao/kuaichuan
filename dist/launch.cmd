@@ -7,6 +7,10 @@ set PORT=8765
 set CODE=886613
 set GW=https://eval-lifecycle-d7gf433u22f6c2405.api.tcloudbasegateway.com/v1/functions/kuaichuan-relay
 set EXE=%DIST%kuaichuan.exe
+if exist "%EXE%" goto haveexe
+rem dist\kuaichuan.exe is gitignored; a fresh clone only has releases\kuaichuan.exe
+set EXE=%DIST%..\releases\kuaichuan.exe
+:haveexe
 
 if not exist "%EXE%" goto noexe
 if not exist "%DIST%.cloudbase-apikey" goto nokey
