@@ -8,8 +8,10 @@ set CODE=886613
 set GW=https://eval-lifecycle-d7gf433u22f6c2405.api.tcloudbasegateway.com/v1/functions/kuaichuan-relay
 set EXE=%DIST%kuaichuan.exe
 if exist "%EXE%" goto haveexe
-rem dist\kuaichuan.exe is gitignored; a fresh clone only has releases\kuaichuan.exe
-set EXE=%DIST%..\releases\kuaichuan.exe
+rem dist binary is gitignored, a fresh clone only ships releases\kuaichuan.exe
+rem copy it next to the key file so the key lookup still works
+if not exist "%DIST%..\releases\kuaichuan.exe" goto noexe
+copy /y "%DIST%..\releases\kuaichuan.exe" "%EXE%" >nul
 :haveexe
 
 if not exist "%EXE%" goto noexe
