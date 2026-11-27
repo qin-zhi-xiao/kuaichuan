@@ -86,3 +86,6 @@ dist/public-url.txt
 dist/*.bak-*
 dist/*.lan
 dist/*.lnk
+
+dist/.device-secret
+dist/.device-token

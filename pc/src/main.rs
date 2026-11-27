@@ -2078,6 +2078,49 @@ fn now_ms() -> u128 {
 
 // ---------------- 网关模式（云函数中继）----------------
 
+// 本机口令：第一次运行时生成，保存在 exe 同目录的 .device-secret。
+// 它只用来向云端证明「我还是这台电脑」，不是云开发的管理员密钥，
+// 所以随 exe 分发也没有问题（口令对不上，云端直接拒绝登记）。
+fn device_secret(dir: &Path) -> String {
+    if let Some(s) = read_trim(&dir.join(".device-secret")) {
+        if s.len() >= 16 {
+            return s;
+        }
+    }
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut v = seed ^ ((std::process::id() as u128) << 40);
+    let mut s = String::new();
+    for _ in 0..4 {
+        v = v
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        s.push_str(&format!("{:08x}", (v >> 32) as u32));
+    }
+    let _ = std::fs::write(dir.join(".device-secret"), &s);
+    s
+}
+
+// 用「配对码 + 本机口令」换设备令牌。成功后所有云端调用只带这个令牌，
+// exe 不再需要、也不应该持有 .cloudbase-apikey。
+fn device_enroll(url: &str, code: &str, secret: &str, confirm: &str) -> Result<String, String> {
+    let body = format!(
+        "{{\"action\":\"device_auth\",\"code\":\"{}\",\"secret\":\"{}\",\"confirmCode\":\"{}\"}}",
+        code.replace('"', ""),
+        secret.replace('"', ""),
+        confirm.replace('"', "")
+    );
+    let r = gw_call(url, "", &body)?;
+    if let Some(tok) = json_str(&r, "token") {
+        if !tok.is_empty() {
+            return Ok(tok);
+        }
+    }
+    Err(r.trim().to_string())
+}
+
 fn gw_call(url: &str, key: &str, body: &str) -> Result<String, String> {
     // 不碰 %TEMP%、也不靠管道抓 stdout：
     // 受限环境（沙箱 / 组策略 / 某些 EDR）下创建管道会被拒（os error 5），
@@ -2124,17 +2167,6 @@ fn gw_json_url(s: &str) -> String {
 
 fn run_gateway(mut cfg: Config) {
     let dir = exe_dir();
-    let key = if !cfg.api_key.is_empty() {
-        cfg.api_key.clone()
-    } else {
-        read_trim(&dir.join(".cloudbase-apikey")).unwrap_or_default()
-    };
-    if key.is_empty() {
-        eprintln!("没找到服务密钥（.cloudbase-apikey）。");
-        eprintln!("请下载完整 zip 分发包（内含密钥文件，解压后双击\"启动快传.cmd\"即可），");
-        eprintln!("或把 .cloudbase-apikey 放到本 exe 同目录 / 用 --apikey 传入。");
-        return;
-    }
     let code = if !cfg.device_code.is_empty() {
         cfg.device_code.clone()
     } else {
@@ -2144,6 +2176,33 @@ fn run_gateway(mut cfg: Config) {
     if cfg.gw_url.is_empty() {
         // 开箱即用：不带 --gw 时走项目默认网关
         cfg.gw_url = DEFAULT_GW.to_string();
+    }
+
+    // 凭据优先级：
+    //   1) --apikey / .cloudbase-apikey（老的分发方式，仍然兼容，但要淘汰）
+    //   2) 本机口令换来的设备令牌（默认路线：exe 不带任何云端密钥）
+    let mut cred = if !cfg.api_key.is_empty() {
+        cfg.api_key.clone()
+    } else {
+        read_trim(&dir.join(".cloudbase-apikey")).unwrap_or_default()
+    };
+    if cred.is_empty() {
+        let secret = device_secret(&dir);
+        let (cc, _left, _bound) = confirm_state();
+        match device_enroll(&cfg.gw_url, &code, &secret, &cc) {
+            Ok(tok) => {
+                let _ = std::fs::write(dir.join(".device-token"), &tok);
+                cred = tok;
+            }
+            Err(e) => {
+                // 换不到令牌也要把话说清楚：常见的三种原因
+                eprintln!("  设备登记失败：{}", e);
+                eprintln!("    1) 云端还没部署新版 kuaichuan-relay（缺 device_auth）");
+                eprintln!("    2) 这台电脑的配对码已被别的机器占用（删掉 .device-secret 重来）");
+                eprintln!("    3) 网络到不了网关");
+                eprintln!("  仍然继续：控制台可用，但云端指令收不到。");
+            }
+        }
     }
 
     println!("==============================================");
@@ -2178,7 +2237,7 @@ fn run_gateway(mut cfg: Config) {
     }
 
     // 自检
-    match gw_call(&cfg.gw_url, &key, "{\"action\":\"ping\"}") {
+    match gw_call(&cfg.gw_url, &cred, "{\"action\":\"ping\"}") {
         Ok(r) => println!("  网关自检 : {}", r.trim()),
         Err(e) => println!("  网关自检失败: {}", e),
     }
@@ -2223,7 +2282,7 @@ fn run_gateway(mut cfg: Config) {
                 "{{\"action\":\"heartbeat\",\"deviceCode\":\"{}\",\"name\":\"{}\",\"agents\":{},\"lanIp\":\"{}\",\"lanPort\":{},\"confirmCode\":\"{}\"}}",
                 esc(&code), esc(&hostname()), hb_agents, esc(&lan), cfg.port, esc(&cc_report)
             );
-            if let Err(e) = gw_call(&cfg.gw_url, &key, &body) {
+            if let Err(e) = gw_call(&cfg.gw_url, &cred, &body) {
                 println!("  ! 心跳失败: {}", e);
             }
         }
@@ -2234,10 +2293,10 @@ fn run_gateway(mut cfg: Config) {
             "{{\"action\":\"sync\",\"deviceCode\":\"{}\",\"limit\":5,\"hold\":15000}}",
             esc(&code)
         );
-        match gw_call(&cfg.gw_url, &key, &body) {
+        match gw_call(&cfg.gw_url, &cred, &body) {
             Ok(resp) => {
                 for d in list_objects_in(&resp, "commands") {
-                    gw_handle(&cfg.gw_url, &key, &code, &cfg, &d);
+                    gw_handle(&cfg.gw_url, &cred, &code, &cfg, &d);
                 }
 
                 // ---- 绑定状态变化提示 ----
@@ -2263,7 +2322,7 @@ fn run_gateway(mut cfg: Config) {
                     if *tick % 10 == 0 {
                         let q = format!("{{\"action\":\"device_self_status\",\"deviceCode\":\"{}\"}}",
                             gw_json_url(&code));
-                        if let Ok(r) = gw_call(&cfg.gw_url, &key, &q) {
+                        if let Ok(r) = gw_call(&cfg.gw_url, &cred, &q) {
                             let b = resp_bound(&r);
                             let mut was = IS_BOUND.lock().unwrap_or_else(|e| e.into_inner());
                             if *was != b {
@@ -2324,7 +2383,7 @@ fn run_gateway(mut cfg: Config) {
                                     esc(&code),
                                     now_ms()
                                 );
-                                let _ = gw_call(&cfg.gw_url, &key, &body);
+                                let _ = gw_call(&cfg.gw_url, &cred, &body);
                             }
                         }
                     }
@@ -2356,7 +2415,7 @@ fn run_gateway(mut cfg: Config) {
                             "{{\"action\":\"agent_reply\",\"deviceCode\":\"{}\",\"id\":\"{}\",\"text\":\"{}\"}}",
                             esc(&code), gw_json_url(&id), esc(&reply)
                         );
-                        let _ = gw_call(&cfg.gw_url, &key, &body);
+                        let _ = gw_call(&cfg.gw_url, &cred, &body);
                         continue;
                     }
 
@@ -2376,7 +2435,7 @@ fn run_gateway(mut cfg: Config) {
                         "{{\"action\":\"agent_reply\",\"deviceCode\":\"{}\",\"id\":\"{}\",\"text\":\"{}\"}}",
                         esc(&code), gw_json_url(&id), esc(&reply)
                     );
-                    if let Err(e) = gw_call(&cfg.gw_url, &key, &body) {
+                    if let Err(e) = gw_call(&cfg.gw_url, &cred, &body) {
                         klog(&format!("    [agent] 回复失败: {}", e));
                     }
                 }
@@ -2388,7 +2447,7 @@ fn run_gateway(mut cfg: Config) {
                     if data.is_empty() { continue; }
                     if ensure_term().is_ok() && term_write(&data).is_ok() {
                         let ack = format!("{{\"action\":\"term_ack\",\"id\":\"{}\"}}", gw_json_url(&id));
-                        let _ = gw_call(&cfg.gw_url, &key, &ack);
+                        let _ = gw_call(&cfg.gw_url, &cred, &ack);
                     }
                 }
             }
@@ -2406,7 +2465,7 @@ fn run_gateway(mut cfg: Config) {
                 "{{\"action\":\"term_push\",\"deviceCode\":\"{}\",\"seq\":{},\"text\":\"{}\"}}",
                 esc(&code), cur, esc(&chunk)
             );
-            if let Err(e) = gw_call(&cfg.gw_url, &key, &body) {
+            if let Err(e) = gw_call(&cfg.gw_url, &cred, &body) {
                 println!("  ! 终端输出推送失败: {}", e);
             }
         } else {

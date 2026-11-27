@@ -18,6 +18,27 @@ async function db(method, path, body) {
 
 async function handle(req) {
   const a = req.action || 'poll';
+  // 设备侧入场券：电脑端拿「配对码 + 本机口令」换设备令牌。
+  // 这是唯一不需要凭据的接口，它自己就是凭据的来源。
+  if (a === 'device_auth') {
+    const code = String(req.code || '').trim();
+    const secret = String(req.secret || '');
+    if (!code || secret.length < 16) return { ok: false, error: 'missing code/secret' };
+    const q = encodeURIComponent(JSON.stringify({ deviceCode: code }));
+    const f = await db('GET', '/collections/' + DEV + '/documents?query=' + q + '&limit=1');
+    const l = f.list || [];
+    const h = sha256(secret);
+    if (l.length && l[0].deviceSecret && l[0].deviceSecret !== h) {
+      return { ok: false, error: 'device secret mismatch' };
+    }
+    const payload = { deviceCode: code, lastSeen: Date.now(), deviceSecret: h };
+    if (req.name) payload.name = req.name;
+    if (req.agents) payload.agents = req.agents;
+    if (req.confirmCode) payload.confirmCode = req.confirmCode;
+    if (l.length) await db('PATCH', '/collections/' + DEV + '/documents', { query: { _id: l[0]._id }, data: { $set: payload } });
+    else await db('POST', '/collections/' + DEV + '/documents', { data: [payload] });
+    return { ok: true, code: code, token: mintDeviceToken(code) };
+  }
   if (a === 'ping') {
     const p = await db('GET', '/collections/' + CMD + '/documents?limit=1');
     return { ok: true, svc: 'kuaichuan-relay', sdk: 'fetch', env: ENV, dbOk: !p.code };
@@ -240,14 +261,50 @@ async function handle(req) {
   return { ok: false, error: 'unknown action: ' + a };
 }
 
-// 网关鉴权：电脑端 gw_call() 每个请求都带 Authorization: Bearer <API Key>。
-// 校验它与服务端 KC_API_KEY 一致，挡住匿名调用；服务端没配密钥时一律拒绝。
+// 网关鉴权，两种凭据都接受：
+//   1) Authorization: Bearer <KC_API_KEY> —— 老版本电脑端（要管理员密钥，正在淘汰）
+//   2) 设备令牌 —— 电脑端首次用「配对码 + 本机口令」换来的短凭据，见 device_auth
+// 服务端永远只用自己的 KC_API_KEY 访问数据库，客户端凭据只用于证明「我是谁」。
 const crypto = require('crypto');
 function tokenOk(given) {
   if (!KEY) return false;
   const a = Buffer.from(String(given || ''));
   const b = Buffer.from(KEY);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+// ---- 设备令牌 ----
+// 设备口令（每台电脑自己生成、存在 .device-secret）在首次 device_auth 时登记成
+// deviceSecret 的 sha256；以后每次换令牌都要再报一次口令，对不上就拒绝。
+// 这样别人的 exe 拿不到我们的密钥，也冒充不了已有设备。
+const DEV_SECRET = process.env.KC_DEV_SECRET || process.env.KC_SESS_SECRET || 'kc-dev';
+const sha256 = s => crypto.createHash('sha256').update(String(s)).digest('hex');
+const DEV_TTL_MS = 30 * 24 * 3600 * 1000;
+
+function mintDeviceToken(code) {
+  const body = b64u(code + '|' + (Date.now() + DEV_TTL_MS));
+  const sig = crypto.createHmac('sha256', DEV_SECRET).update(body).digest('hex').slice(0, 32);
+  return body + '.' + sig;
+}
+
+function deviceFromToken(tok) {
+  if (!tok) return '';
+  const s = String(tok);
+  const i = s.lastIndexOf('.');
+  if (i <= 0) return '';
+  const body = s.slice(0, i);
+  const sig = s.slice(i + 1);
+  const want = crypto.createHmac('sha256', DEV_SECRET).update(body).digest('hex').slice(0, 32);
+  const a = Buffer.from(sig), b = Buffer.from(want);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return '';
+  let plain = '';
+  try { plain = unb64u(body); } catch (e) { return ''; }
+  const seg = plain.split('|');
+  if (seg.length < 2) return '';
+  const code = seg[0];
+  const exp = Number(seg[1]) || 0;
+  if (!code || !exp || exp < Date.now()) return '';
+  return code;
 }
 
 // 登录 token 校验，规则必须和 kuaichuan-fn 完全一致：
@@ -287,20 +344,32 @@ http.createServer((req, res) => {
     res.writeHead(200, Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, cors));
     return res.end(JSON.stringify({ ok: true, svc: 'kuaichuan-relay' }));
   }
-  const auth = String(req.headers.authorization || '');
-  if (!tokenOk(auth.replace(/^Bearer\s+/i, ''))) {
-    res.writeHead(KEY ? 401 : 503, Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, cors));
-    return res.end(JSON.stringify({ ok: false, error: KEY ? 'unauthorized' : 'KC_API_KEY 未配置' }));
-  }
+  const auth = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
   let raw = '';
   req.on('data', c => raw += c);
   req.on('end', async () => {
     let p = {};
     if (raw) { try { p = JSON.parse(raw); } catch (e) { p = {}; } }
+    const act = p.action || 'poll';
+    // 设备令牌：头部优先，其次 Authorization（老 exe 只发 Bearer）
+    const dev = deviceFromToken(String(req.headers['x-kc-device'] || auth));
+    const keyOk = tokenOk(auth);
+    if (!keyOk && !dev && act !== 'device_auth') {
+      res.writeHead(401, Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, cors));
+      return res.end(JSON.stringify({ ok: false, error: KEY ? 'unauthorized' : 'KC_API_KEY 未配置' }));
+    }
     // 调用方身份：小程序网关会把登录 token 透传成 x-kc-token。
     // 这个 token 和 kuaichuan-fn 用的是同一套签发规则，所以能直接解出 uid。
     // 解不出来就是匿名调用 —— 匿名一律当「没有自己的设备」处理。
     p.uid = uidFromToken(req.headers['x-kc-token']) || '';
+    // 设备令牌只能操作自己那台设备：客户端报的 deviceCode 一律覆盖成令牌里的。
+    if (dev) {
+      if (p.deviceCode && String(p.deviceCode) !== dev) {
+        res.writeHead(403, Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, cors));
+        return res.end(JSON.stringify({ ok: false, error: 'device mismatch' }));
+      }
+      p.deviceCode = dev;
+    }
     let out;
     try { out = await handle(p); } catch (e) { out = { ok: false, error: (e && e.message) || String(e) }; }
     res.writeHead(out.ok ? 200 : 400, Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, cors));
