@@ -15,6 +15,7 @@ copy /y "%DIST%..\releases\kuaichuan.exe" "%EXE%" >nul
 :haveexe
 
 if not exist "%EXE%" goto noexe
+set MODE=--gw %GW%
 if not exist "%DIST%.cloudbase-apikey" goto nokey
 
 rem Port check is done by a tiny inline script. Test-NetConnection takes 22s here
@@ -27,7 +28,7 @@ if errorlevel 1 goto spawn
 goto open
 
 :spawn
-start "" "%EXE%" --gw %GW% --port %PORT% --code %CODE%
+start "" "%EXE%" %MODE% --port %PORT% --code %CODE%
 
 set /a N=0
 :wait
@@ -50,6 +51,10 @@ pause
 exit /b 1
 
 :nokey
-echo .cloudbase-apikey not found; cloud mode needs it
-pause
-exit /b 1
+echo.
+echo   .cloudbase-apikey not found - starting in LAN mode.
+echo   Phone must be on the same WiFi and connect to this PC directly.
+echo   For cloud mode, put .cloudbase-apikey next to kuaichuan.exe.
+echo.
+set MODE=--lan
+goto spawn

@@ -9,12 +9,24 @@
 
 ## 快速开始
 
-1. 电脑端运行 `releases\kuaichuan-v1.5.0.exe --gw <网关地址> --code 886613`
-   （或双击 `releases\start-kuaichuan.cmd`；局域网模式用 `dist\启动快传.bat`）
-2. 手机微信扫码打开小程序
-3. 首次打开填配对码 → 测试连接 → 进入欢迎页
+**下载下来就能跑，不需要编译，也不需要密钥。**
+
+1. 拿到代码：`git clone …` 或 GitHub 页面上 **Code → Download ZIP** 后解压
+   （ZIP 里没有 `.git`，但 `releases\kuaichuan.exe` 是随包提供的成品）
+2. 双击 **`dist\launch.cmd`**
+   - 第一次运行会把 `releases\kuaichuan.exe` 复制到 `dist\`，然后拉起进程并自动打开控制台
+   - 没有 `.cloudbase-apikey` 时**自动走局域网模式**：控制台 `mode=lan`，端口 `8765`
+3. 手机与电脑连同一个 WiFi，微信小程序 → 配置连接 → 局域网直连 → 手动配置
+   - 地址 `电脑内网IP:8765`（控制台页面上直接写着），令牌就是配对码
+   - 换电脑/换网络时，用手机浏览器先开 `http://电脑IP:8765/ping?t=配对码` 自检
+4. 想用云端中转（手机不在同一 WiFi 也能连）：把 `.cloudbase-apikey` 放到 `kuaichuan.exe` 同目录，
+   再跑一次 `dist\launch.cmd`，控制台会变成 `mode=gw`
 
 > exe 同目录的 `.cloudbase-apikey` 是密钥文件，**不进版本库、不要贴到聊天或公开仓库**。
+> 仓库里没有它，所以 clone 下来的默认形态就是局域网模式。
+>
+> 局域网模式下手机连不上、电脑上能看到端口在听 → 多半是 Windows 防火墙拦了入站：
+> 用**管理员**运行一次 `dist\open-firewall.cmd`（放行 `kuaichuan.exe` 与 TCP 8765）。
 
 ## 目录
 
