@@ -2287,10 +2287,13 @@ fn run_gateway(mut cfg: Config) {
             }
         }
 
-        // 一次请求拉全（长轮询 15s）：命令 / 终端按键 / 智能体消息 / shell 状态。
+        // 一次请求拉全：命令 / 终端按键 / 智能体消息 / shell 状态。
         // 原来是 poll + agent_in + term_in + shell_get 四次串行 RTT，再固定 sleep 1200ms。
+        // hold 不能超过云函数的执行超时：教育版默认 3 秒，之前写 15000 会让每次 sync
+        // 都被云端掐断（ret_code 200401 Invoking task timed out after 3 seconds），
+        // 表现就是「轮询失败: 云端返回空响应」。这里留 1 秒余量给冷启动和网络。
         let body = format!(
-            "{{\"action\":\"sync\",\"deviceCode\":\"{}\",\"limit\":5,\"hold\":15000}}",
+            "{{\"action\":\"sync\",\"deviceCode\":\"{}\",\"limit\":5,\"hold\":2000}}",
             esc(&code)
         );
         match gw_call(&cfg.gw_url, &cred, &body) {

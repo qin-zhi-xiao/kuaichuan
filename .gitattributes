@@ -1,0 +1,8 @@
+# Linux 容器里的启动脚本必须是 LF：CRLF 会让 bash 报 bad interpreter，
+# 表现出来就是云函数上传成功但所有请求 443（容器根本没起来）。
+cloud/**/scf_bootstrap text eol=lf
+cloud/**/*.sh         text eol=lf
+
+# Windows 批处理必须是 CRLF，否则 cmd 解析出错
+*.cmd text eol=crlf
+*.bat text eol=crlf

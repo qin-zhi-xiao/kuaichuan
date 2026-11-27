@@ -5,18 +5,20 @@ setlocal
 set DIST=%~dp0
 set PORT=8765
 set CODE=886613
-set GW=https://eval-lifecycle-d7gf433u22f6c2405.api.tcloudbasegateway.com/v1/functions/kuaichuan-relay
+rem HTTP gateway route: reachable without our admin key, the device authenticates itself
+set GW=https://eval-lifecycle-d7gf433u22f6c2405-1520376176.ap-shanghai.app.tcloudbase.com/kuaichuan
 set EXE=%DIST%kuaichuan.exe
 if exist "%EXE%" goto haveexe
 rem dist binary is gitignored, a fresh clone only ships releases\kuaichuan.exe
-rem copy it next to the key file so the key lookup still works
+rem copy it into dist so a fresh clone can start without any extra step
 if not exist "%DIST%..\releases\kuaichuan.exe" goto noexe
 copy /y "%DIST%..\releases\kuaichuan.exe" "%EXE%" >nul
 :haveexe
 
 if not exist "%EXE%" goto noexe
+rem No admin key needed: the device registers itself with the pairing code and
+rem keeps its own token in .device-token. Never ship .cloudbase-apikey.
 set MODE=--gw %GW%
-if not exist "%DIST%.cloudbase-apikey" goto nokey
 
 rem Port check is done by a tiny inline script. Test-NetConnection takes 22s here
 rem (it also does route resolution), which is what made startup feel broken.
@@ -49,12 +51,3 @@ exit /b 0
 echo kuaichuan.exe not found in %DIST%
 pause
 exit /b 1
-
-:nokey
-echo.
-echo   .cloudbase-apikey not found - starting in LAN mode.
-echo   Phone must be on the same WiFi and connect to this PC directly.
-echo   For cloud mode, put .cloudbase-apikey next to kuaichuan.exe.
-echo.
-set MODE=--lan
-goto spawn
