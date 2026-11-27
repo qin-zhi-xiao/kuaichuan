@@ -20,6 +20,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -33,6 +34,18 @@ const VERSION: &str = "1.5.0";
 
 /// 项目自带的云函数网关（教育版环境）。用户不传 --gw 时用它，开箱即用。
 const DEFAULT_GW: &str = "https://eval-lifecycle-d7gf433u22f6c2405-1520376176.ap-shanghai.app.tcloudbase.com/kuaichuan";
+
+// ---- 云端轮询的额度控制 ----
+// 教育体验版是按「云函数调用次数 + 数据库读写次数」扣资源点的，一个 sync 就是
+// 一次调用外加若干次读写。所以默认走省额度节奏，只有真发现云端有活儿才快跑几轮。
+/// 空闲时一次 sync 的最长等待（云函数执行超时 3 秒，留 1 秒余量）
+const KC_WAKE_HOLD: u64 = 2000;
+/// 空闲时两次 sync 之间的额外间隔
+const KC_WAKE_GAP_MS: u64 = 5000;
+/// 空闲心跳间隔（上报在线状态、正在跑的智能体、绑定确认码）
+const KC_WAKE_HEARTBEAT_MS: u128 = 60_000;
+/// 发现云端有活儿后，连续快轮询多少轮
+const KC_WAKE_BURST: u64 = 8;
 
 /// 进程启动时间（毫秒时间戳），控制台用来算运行时长
 static START_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -365,6 +378,11 @@ struct Config {
     project: String,
     gw: bool,
     gw_url: String,
+    // 云端轮询频率：
+    //   false（默认）= 省额度。hold 5 秒 + 每次之间再等 5 秒，空转约 6 次/分钟；
+    //                  一旦发现云端有活儿，自动切 8 轮 2 秒快轮询，之后回落。
+    //   true（--fast）= 老行为。hold 2 秒、心跳 12 秒，响应最快但调用最多。
+    gw_fast: bool,
 }
 
 #[derive(Clone)]
@@ -432,6 +450,7 @@ fn main() {
         project: String::new(),
         gw: false,
         gw_url: String::new(),
+        gw_fast: false,
     };
 
     let args: Vec<String> = env::args().skip(1).collect();
@@ -452,6 +471,7 @@ fn main() {
             }
             "--lan" => cfg.lan = true,
             "--unsafe" => cfg.unsafe_mode = true,
+            "--fast" => cfg.gw_fast = true,
             "--cloud" => cfg.cloud = true,
             "--env" => {
                 if i + 1 < args.len() {
@@ -669,6 +689,7 @@ fn print_help() {
     println!("  --gw <url>        云函数网关模式（推荐）");
     println!("  --lan             监听 0.0.0.0，允许手机/局域网访问");
     println!("  --unsafe          不拦截危险命令");
+    println!("  --fast            云端轮询用高频率（响应快、调用多；默认是省额度模式）");
 }
 
 fn gen_token() -> String {
@@ -2121,6 +2142,10 @@ fn device_enroll(url: &str, code: &str, secret: &str, confirm: &str) -> Result<S
     Err(r.trim().to_string())
 }
 
+/// 刚醒时最多跑几轮快轮询：给「手机刚发命令、电脑刚好被叫醒」这种情况留一个
+/// 不用再等一次的窗口，之后立刻回到省电省额度的心跳节奏。
+static WAKE_BURST: AtomicU64 = AtomicU64::new(0);
+
 fn gw_call(url: &str, key: &str, body: &str) -> Result<String, String> {
     // 不碰 %TEMP%、也不靠管道抓 stdout：
     // 受限环境（沙箱 / 组策略 / 某些 EDR）下创建管道会被拒（os error 5），
@@ -2266,7 +2291,7 @@ fn run_gateway(mut cfg: Config) {
     loop {
         // 心跳与重扫描改为时间驱动：长轮询后循环周期不再固定
         let now = now_ms();
-        if now.saturating_sub(last_hb) >= 12000 {
+        if now.saturating_sub(last_hb) >= (if cfg.gw_fast { 12000 } else { KC_WAKE_HEARTBEAT_MS }) {
             last_hb = now;
             if now.saturating_sub(last_scan) >= 60000 {
                 last_scan = now;
@@ -2287,17 +2312,32 @@ fn run_gateway(mut cfg: Config) {
             }
         }
 
+        let fast = {
+            let n = WAKE_BURST.load(Ordering::Relaxed);
+            if n > 0 {
+                WAKE_BURST.store(n.saturating_sub(1), Ordering::Relaxed);
+                true
+            } else {
+                false
+            }
+        };
+        let hold = if fast { 2000 } else { KC_WAKE_HOLD };
         // 一次请求拉全：命令 / 终端按键 / 智能体消息 / shell 状态。
         // 原来是 poll + agent_in + term_in + shell_get 四次串行 RTT，再固定 sleep 1200ms。
         // hold 不能超过云函数的执行超时：教育版默认 3 秒，之前写 15000 会让每次 sync
         // 都被云端掐断（ret_code 200401 Invoking task timed out after 3 seconds），
         // 表现就是「轮询失败: 云端返回空响应」。这里留 1 秒余量给冷启动和网络。
         let body = format!(
-            "{{\"action\":\"sync\",\"deviceCode\":\"{}\",\"limit\":5,\"hold\":2000}}",
-            esc(&code)
+            "{{\"action\":\"sync\",\"deviceCode\":\"{}\",\"limit\":5,\"hold\":{}}}",
+            esc(&code),
+            hold
         );
         match gw_call(&cfg.gw_url, &cred, &body) {
             Ok(resp) => {
+                if !fast && resp_has_work(&resp) {
+                    WAKE_BURST.store(KC_WAKE_BURST, Ordering::Relaxed);
+                    println!("  → 云端有活儿，进入 {} 轮快轮询", KC_WAKE_BURST);
+                }
                 for d in list_objects_in(&resp, "commands") {
                     gw_handle(&cfg.gw_url, &cred, &code, &cfg, &d);
                 }
@@ -2474,7 +2514,12 @@ fn run_gateway(mut cfg: Config) {
         } else {
             last_term_seq = cur;
         }
-        // 不再固定 sleep 1200ms：sync 长轮询已承担等待；有数据时立刻进入下一轮
+        // 不再固定 sleep 1200ms：sync 长轮询已承担等待；有数据时立刻进入下一轮。
+        // 但省额度模式下 hold 只有几秒，不补一段间隔就成了每 5 秒一次调用；
+        // 这里把空转频率压到每一次 sync 之间至少隔 KC_WAKE_GAP_MS。
+        if !fast && WAKE_BURST.load(Ordering::Relaxed) == 0 {
+            thread::sleep(Duration::from_millis(KC_WAKE_GAP_MS));
+        }
     }
 }
 
@@ -3458,6 +3503,23 @@ const CONFIRM_TTL_MS: u64 = 600_000;
 /// 从云端响应里判断「这台电脑已经归属某个账号」
 fn resp_bound(r: &str) -> bool {
     r.contains("\"bound\":true") && !r.contains("\"owner\":\"\"")
+}
+
+/// sync 响应里有没有「要干的事」——有的话就没必要再干等，直接快跑几轮。
+/// commands = 手机发的命令，termIn = 终端按键，termInList/agentIn 视服务端命名而定，
+/// 一律按「出现这个键且内容不是空数组」判断。
+fn resp_has_work(r: &str) -> bool {
+    for key in ["commands", "termIn", "term_in", "agentIn", "agent_in"] {
+        let pat = format!("\"{}\":[", key);
+        if let Some(pos) = r.find(&pat) {
+            let rest = &r[pos + pat.len()..];
+            let trimmed = rest.trim_start();
+            if !trimmed.starts_with(']') {
+                return true;
+            }
+        }
+    }
+    false
 }
 fn confirm_state() -> (String, u64, bool) {
     let bound = *IS_BOUND.lock().unwrap_or_else(|e| e.into_inner());
