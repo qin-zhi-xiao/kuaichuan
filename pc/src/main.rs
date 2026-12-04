@@ -218,25 +218,43 @@ function dur(ms) {
   return ss + '秒';
 }
 
+// 轮询刷新时别整块重写 DOM —— 3 秒一次 innerHTML 会让整页闪烁，
+// 也会把鼠标停留/滚动位置打回原样。只有内容真的变了才写。
+function setText(id, txt) {
+  var el = document.getElementById(id);
+  if (!el) return;
+  if (el.__t === txt) return;
+  el.__t = txt;
+  el.textContent = txt;
+}
+function setHTML(id, html) {
+  var el = document.getElementById(id);
+  if (!el) return;
+  if (el.__h === html) return;
+  el.__h = html;
+  el.innerHTML = html;
+}
+
 function loadStatus() {
   api('/status').then(function (s) {
-    if (!s || !s.ok) { document.getElementById('state').textContent = '需配对码'; return; }
-    document.getElementById('ver').textContent = 'v' + s.version;
-    document.getElementById('code').textContent = s.code || '-';
-    document.getElementById('mode').textContent = s.modeLabel || s.mode;
-    document.getElementById('up').textContent = dur(s.uptimeMs);
-    document.getElementById('agc').textContent = (s.agents || []).length;
+    if (!s || !s.ok) { setText('state', '需配对码'); return; }
+    setText('ver', 'v' + s.version);
+    setText('code', s.code || '-');
+    setText('mode', s.modeLabel || s.mode);
+    setText('up', dur(s.uptimeMs));
+    setText('agc', String((s.agents || []).length));
     var st = document.getElementById('state');
     st.textContent = s.gateway ? '云端已连接' : '本地待连接';
     st.className = 'pill ' + (s.gateway ? 'on' : 'off');
 
     var box = document.getElementById('agents');
-    if (!s.agents || !s.agents.length) { box.innerHTML = '<div class="empty">没扫到已知智能体</div>'; return; }
-    box.innerHTML = s.agents.map(function (a) {
+    if (!s.agents || !s.agents.length) { setHTML('agents', '<div class="empty">没扫到已知智能体</div>'); return; }
+    var html = s.agents.map(function (a) {
       return '<div class="row"><span class="n">' + esc(a.name) + '</span>' +
              '<span class="tag">' + esc(a.version || '未知') + '</span>' +
              '<span class="p" title="' + esc(a.path) + '">' + esc(a.path) + '</span></div>';
     }).join('');
+    setHTML('agents', html);
   }).catch(function () {
     document.getElementById('state').textContent = '连不上服务';
     document.getElementById('state').className = 'pill off';
@@ -254,12 +272,12 @@ function loadOwner() {
       btn.style.display = 'inline-block';
       if (ccBox) ccBox.style.display = 'none';
     } else {
-      el.textContent = r.note || '未绑定任何账号';
+      if (el.textContent !== (r.note || '未绑定任何账号')) el.textContent = r.note || '未绑定任何账号';
       btn.style.display = 'none';
       // 没绑定时把确认码摆出来 —— 之前只打印在启动窗口里，
       // 窗口一关就再也找不到，用户只能干瞪眼。
       // 要不要整页退回绑定页，交给 loadConfirm 判断（它手上有 /status.mode）。
-      if (ccBox) ccBox.style.display = 'block';
+      if (ccBox && ccBox.style.display !== 'block') ccBox.style.display = 'block';
     }
   }).catch(function () {
     document.getElementById('ownTxt').textContent = '查询失败（需要云端模式）';
@@ -276,9 +294,16 @@ function loadConfirm() {
     if (s.bound) { box.style.display = 'none'; return; }
     // 云端模式下没绑定就整页退回「绑定页」：这里什么都点不动，
     // 留着只会让人以为坏了。刷新后服务端会给 BIND_HTML，不会来回跳。
-    if (s.mode === 'gw') { location.reload(); return; }
+    if (s.mode === 'gw') {
+      // 以前这里直接 location.reload()：云端没绑定/连不上时每 3 秒重载一次，
+      // 页面就像在闪。现在只提示一次，不再重载。
+      if (ccBox) ccBox.style.display = 'block';
+      if (code) code.textContent = '------';
+      if (left) left.textContent = '云端还没连上：这次按局域网启动就能用（launch.cmd 已默认 --lan）';
+      return;
+    }
     box.style.display = 'block';
-    code.textContent = s.confirmCode || '------';
+    if (code.textContent !== (s.confirmCode || '------')) code.textContent = s.confirmCode || '------';
     var sec = s.confirmLeftSec || 0;
     left.textContent = sec > 0
       ? ('还剩 ' + Math.floor(sec / 60) + ' 分 ' + (sec % 60) + ' 秒，过期自动换新')
@@ -341,7 +366,9 @@ document.getElementById('closeBtn').onclick = function () {
 
 function loadLog() {
   api('/log').then(function (r) {
-    document.getElementById('log').textContent = (r && r.text) || '（没有日志）';
+    var lg = document.getElementById('log');
+    var txt = (r && r.text) || '（没有日志）';
+    if (lg.__t !== txt) { var atBottom = (lg.scrollTop + lg.clientHeight) >= (lg.scrollHeight - 8); lg.__t = txt; lg.textContent = txt; if (atBottom) lg.scrollTop = lg.scrollHeight; }
   }).catch(function () { document.getElementById('log').textContent = '（读取失败）'; });
 }
 document.getElementById('refreshLog').onclick = loadLog;

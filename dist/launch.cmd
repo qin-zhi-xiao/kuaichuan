@@ -18,7 +18,9 @@ copy /y "%DIST%..\releases\kuaichuan.exe" "%EXE%" >nul
 if not exist "%EXE%" goto noexe
 rem No admin key needed: the device registers itself with the pairing code and
 rem keeps its own token in .device-token. Never ship .cloudbase-apikey.
-set MODE=--gw %GW%
+rem 2026-12-04：默认局域网（云端那条链路的教育版 env 已停用）；要云端就 launch.cmd gw
+set MODE=--lan
+if /i "%1"=="gw" set MODE=--gw %GW%
 
 rem Port check is done by a tiny inline script. Test-NetConnection takes 22s here
 rem (it also does route resolution), which is what made startup feel broken.
