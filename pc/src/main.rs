@@ -950,7 +950,7 @@ fn handle_conn(mut stream: TcpStream, app: App) {
             } else {
                 String::from("<锁失败>")
             };
-            let tail = if s.len() > 3000 { &s[s.len() - 3000..] } else { &s[..] };
+            let tail = tail_bytes(&s, 3000);
             let body = format!("{{\"ok\":true,\"len\":{},\"raw\":\"{}\"}}", s.len(), esc(tail));
             respond(&mut stream, 200, &body, "application/json");
         }
@@ -1306,7 +1306,8 @@ fn handle_conn(mut stream: TcpStream, app: App) {
                 Ok(mut text) => {
                     // 太长的不适合在手机上编辑
                     if text.len() > 200_000 {
-                        text.truncate(200_000);
+                        let cut = truncate_bytes(&text, 200_000).to_string();
+                        text = cut;
                         text.push_str("\n…（内容过长，已截断）");
                     }
                     let truncated = text.len() >= 200_000;
@@ -1564,11 +1565,11 @@ fn run_cmd(cmd: &str, cwd: &str, timeout_ms: u64) -> RunResult {
     let mut stdout = String::from_utf8_lossy(&so).to_string();
     let mut stderr = String::from_utf8_lossy(&se).to_string();
     if stdout.len() > MAX_OUT {
-        stdout.truncate(MAX_OUT);
+        stdout = truncate_bytes(&stdout, MAX_OUT).to_string();
         stdout.push_str("\n…（输出过长已截断）");
     }
     if stderr.len() > MAX_OUT {
-        stderr.truncate(MAX_OUT);
+        stderr = truncate_bytes(&stderr, MAX_OUT).to_string();
     }
 
     RunResult {
@@ -1945,6 +1946,32 @@ fn hostname() -> String {
 
 fn username() -> String {
     env::var("USERNAME").unwrap_or_else(|_| "unknown".into())
+}
+
+/// 按字节截断一个字符串，但**绝不切在多字节字符中间**。
+/// 直接 `s.truncate(n)` 遇到中文会在字符边界 panic，而 release 配置是
+/// `panic = "abort"` —— 整个进程当场消失，手机端就显示「本地连接断开」。
+fn truncate_bytes(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut cut = max;
+    while cut > 0 && !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    &s[..cut]
+}
+
+/// 取尾部 n 字节，同样不切在字符中间
+fn tail_bytes(s: &str, n: usize) -> &str {
+    if s.len() <= n {
+        return s;
+    }
+    let mut start = s.len() - n;
+    while start < s.len() && !s.is_char_boundary(start) {
+        start += 1;
+    }
+    &s[start..]
 }
 
 fn esc(s: &str) -> String {
@@ -5014,6 +5041,21 @@ fn vt_feed(key: &str, gen: u64, text: &str) -> Option<String> {
 #[cfg(test)]
 mod cfg_tests {
     use super::*;
+
+    #[test]
+    fn truncate_never_splits_a_char() {
+        // 7 个汉字 = 21 字节；切在 20 会落在第三个字中间
+        let s = "一二三四五六七";
+        let cut = truncate_bytes(s, 20);
+        assert_eq!(cut, "一二三四五六");
+        // 原始写法会 panic，这里确认安全版本不会
+        let t = tail_bytes(s, 20);
+        assert!(t.is_char_boundary(0));
+        assert_eq!(t, "二三四五六七");
+        // 截断点正好在边界上时不多切
+        assert_eq!(truncate_bytes(s, 21), s);
+        assert_eq!(truncate_bytes("abc", 99), "abc");
+    }
 
     #[test]
     fn mask_hides_secret_values() {
