@@ -244,8 +244,19 @@ function loadStatus() {
     setText('up', dur(s.uptimeMs));
     setText('agc', String((s.agents || []).length));
     var st = document.getElementById('state');
-    st.textContent = s.gateway ? '云端已连接' : '本地待连接';
-    st.className = 'pill ' + (s.gateway ? 'on' : 'off');
+    // 状态药丸：能真的连上才算「已连接」。
+    // 云端模式看 gateway；局域网模式看「有没有非本机的请求进来过」（lanLastSec）。
+    var lanAgo = (typeof s.lanLastSec === 'number') ? s.lanLastSec : -1;
+    if (s.gateway) {
+      setText('state', '云端已连接');
+      st.className = 'pill on';
+    } else if (lanAgo >= 0) {
+      setText('state', '局域网可用 · ' + (lanAgo < 60 ? (lanAgo + ' 秒前连过') : (Math.floor(lanAgo / 60) + ' 分钟前连过')));
+      st.className = 'pill on';
+    } else {
+      setText('state', '等手机连进来');
+      st.className = 'pill off';
+    }
 
     var box = document.getElementById('agents');
     if (!s.agents || !s.agents.length) { setHTML('agents', '<div class="empty">没扫到已知智能体</div>'); return; }
@@ -752,9 +763,37 @@ fn local_ip() -> Result<String, ()> {
 
 // ---------------- HTTP ----------------
 
+/// 手机（非本机）最近一次连过来的时间戳；0 表示从没连过
+static LAST_LAN_CLIENT: Mutex<u64> = Mutex::new(0);
+
+/// 手机最近一次连过来是几秒前；从没连过返回 -1
+fn lan_last_sec() -> i64 {
+    let t = LAST_LAN_CLIENT.lock().map(|g| *g).unwrap_or(0);
+    if t == 0 {
+        return -1;
+    }
+    let now = now_ms() as u64;
+    if now >= t {
+        ((now - t) / 1000) as i64
+    } else {
+        0
+    }
+}
+
 fn handle_conn(mut stream: TcpStream, app: App) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+
+    // 记一下「手机最近一次连过来的时间」：本机（127.0.0.1）来的请求是控制台自己的轮询，
+    // 不算；局域网地址来的才算手机/别的机器连过来了。控制台据此显示「局域网可用」。
+    if let Ok(peer) = stream.peer_addr() {
+        let ip = peer.ip();
+        if !ip.is_loopback() {
+            if let Ok(mut t) = LAST_LAN_CLIENT.lock() {
+                *t = now_ms() as u64;
+            }
+        }
+    }
 
     let mut buf = Vec::new();
     let mut tmp = [0u8; 4096];
@@ -1181,10 +1220,10 @@ fn handle_conn(mut stream: TcpStream, app: App) {
             };
             let (cc, left, bound) = confirm_state();
             let body = format!(
-                "{{\"ok\":true,\"version\":\"{}\",\"code\":\"{}\",\"mode\":\"{}\",\"modeLabel\":\"{}\",\"port\":{},\"gateway\":\"{}\",\"uptimeMs\":{},\"agents\":{},\"bound\":{},\"confirmCode\":\"{}\",\"confirmLeftSec\":{}}}",
+                "{{\"ok\":true,\"version\":\"{}\",\"code\":\"{}\",\"mode\":\"{}\",\"modeLabel\":\"{}\",\"port\":{},\"gateway\":\"{}\",\"uptimeMs\":{},\"agents\":{},\"bound\":{},\"confirmCode\":\"{}\",\"confirmLeftSec\":{},\"lanLastSec\":{}}}",
                 VERSION, esc(&app.cfg.token), mode, mode_label, app.cfg.port,
                 esc(&app.cfg.gw_url), uptime, agents_json(&agents),
-                bound, esc(&cc), left
+                bound, esc(&cc), left, lan_last_sec()
             );
             respond(&mut stream, 200, &body, "application/json");
         }
