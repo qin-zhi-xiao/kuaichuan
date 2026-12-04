@@ -41,7 +41,7 @@ Page({
     // 局域网直连模式：不登录、不碰云，只用 net.js 直连电脑
     lanOnly: false,
     // 构建标记：手机上看到的这行字就是「现在跑的是哪一版」
-    build: '1.16.3'
+    build: '1.16.7'
   },
 
   onLoad: function (options) {

@@ -60,21 +60,7 @@
     <view id="end" style="height:180rpx"></view>
   </scroll-view>
 
-  <!-- 待确认：从屏幕文本里认出来的问句与选项 -->
-  <view class="ask" wx:if="{{pending}}">
-    <text class="ask-q">{{pending.q}}</text>
-    <view class="ask-opts" wx:if="{{pending.opts.length}}">
-      <view class="ask-btn" wx:for="{{pending.opts}}" wx:key="n"
-            data-n="{{item.n}}" bindtap="tapOpt">
-        <text class="ask-n">{{item.n}}</text>
-        <text class="ask-t">{{item.text}}</text>
-      </view>
-    </view>
-    <view class="ask-opts" wx:elif="{{pending.yn}}">
-      <view class="ask-btn ask-yes" data-v="y" bindtap="tapYN"><text class="ask-t">允许 (y)</text></view>
-      <view class="ask-btn" data-v="n" bindtap="tapYN"><text class="ask-t">拒绝 (n)</text></view>
-    </view>
-  </view>
+  <!-- 智能体对话走结构化事件流：问句与选项直接出现在气泡里，不再需要单独的选择条 -->
   <view class="pty-hint" wx:if="{{ptyOn && ptyHint}}"><text>{{ptyHint}}</text></view>
 
   <!-- 底部输入 -->
