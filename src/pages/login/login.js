@@ -13,9 +13,20 @@ Page({
   },
 
   onLoad: function () {
+    // 之前选过「局域网直连」就别再拦在登录页
+    if (wx.getStorageSync('kc_lan_only') === true) {
+      wx.reLaunch({ url: '/pages/index/index' });
+      return;
+    }
     if (user.isLoggedIn()) {
       wx.reLaunch({ url: '/pages/index/index' });
     }
+  },
+
+  // 云端不可用时（云函数报错、欠费、断网）也能进：只走局域网直连电脑
+  lanOnly: function () {
+    wx.setStorageSync('kc_lan_only', true);
+    wx.reLaunch({ url: '/pages/index/index' });
   },
 
   // 微信一键登录

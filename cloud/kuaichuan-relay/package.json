@@ -1,1 +1,13 @@
-{"name":"kuaichuan-relay","version":"1.5.0","main":"index.js","dependencies":{}}
+{
+  "name": "kuaichuan-relay",
+  "version": "2.0.0",
+  "private": true,
+  "description": "快传云端中转：PC 端与小程序之间的 HTTP 中转（云托管容器）",
+  "main": "index.js",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node index.js"
+  }
+}

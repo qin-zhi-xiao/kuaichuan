@@ -1,14 +1,33 @@
-<view class="term">
+<view class="page">
   <kctabs active="terminal:{{sid}}" />
-  <scroll-view class="out" scroll-y scroll-into-view="{{anchor}}">
-    <view class="row {{item.kind}}" wx:for="{{log}}" wx:key="k"><text class="txt">{{item.kind === 'cmd' ? '$ ' : ''}}{{item.text}}</text></view>
-    <view id="end" style="height:40rpx"></view>
+
+  <view class="head">
+    <view class="dot {{conn}}"></view>
+    <text class="st">{{conn === 'live' ? '已连接' : (conn === 'connecting' ? '连接中…' : '未连接')}}</text>
+    <text class="cur" wx:if="{{cursor}}">光标 {{cursor}}</text>
+    <text class="note" wx:if="{{note}}">{{note}}</text>
+    <view class="re" bindtap="reconnect">重连</view>
+  </view>
+
+  <scroll-view class="screen" scroll-y scroll-x scroll-top="{{scrollTop}}">
+    <view class="grid">
+      <text class="mono" user-select>{{screen}}</text>
+    </view>
   </scroll-view>
 
+  <view class="keys">
+    <view class="key" bindtap="key" data-k="esc">Esc</view>
+    <view class="key" bindtap="key" data-k="tab">Tab</view>
+    <view class="key" bindtap="key" data-k="ctrlc">^C</view>
+    <view class="key" bindtap="key" data-k="left">←</view>
+    <view class="key" bindtap="key" data-k="up">↑</view>
+    <view class="key" bindtap="key" data-k="down">↓</view>
+    <view class="key" bindtap="key" data-k="right">→</view>
+  </view>
+
   <view class="bar">
-    <input class="inp" value="{{input}}" placeholder="{{busy ? '执行中…' : '输入命令，例如 ls'}}"
-           bindinput="onInput" bindconfirm="onEnter" confirm-type="send" confirm-hold="{{true}}"
-           adjust-position="{{true}}" cursor-spacing="24" disabled="{{busy}}"/>
-    <view class="go {{busy ? 'off' : ''}}" bindtap="send">{{busy ? '…' : '发送'}}</view>
+    <input class="inp" value="{{input}}" bindinput="onInput" bindconfirm="onEnter"
+           confirm-type="send" placeholder="输入命令，回车执行" placeholder-class="ph" />
+    <view class="go" bindtap="onEnter">发送</view>
   </view>
 </view>

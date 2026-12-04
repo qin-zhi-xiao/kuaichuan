@@ -87,3 +87,11 @@ page { height: 100%; background: #0b0c0e; }
 }
 .lg-disabled { color: #4d535a; }
 .lg-soon { margin-left: 12rpx; font-size: 18rpx; color: #5a6068; border: 1rpx solid #2c3138; border-radius: 4rpx; padding: 1rpx 8rpx; }
+
+.lg-lan {
+  margin-top: 56rpx;
+  text-align: center;
+  font-size: 23rpx;
+  color: #6f9dbd;
+}
+.lg-lan:active { color: #9fc3d8; }

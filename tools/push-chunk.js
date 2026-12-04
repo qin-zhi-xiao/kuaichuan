@@ -94,11 +94,28 @@ function splitChunks(s, size) {
     return !!(cur && cur.endsWith(rel));
   };
 
+  const rowNames = async () => {
+    const s = await js(`(function(){var c=document.querySelector('.file-tree-container'); if(!c) return ''; return [].slice.call(c.querySelectorAll('div')).filter(function(e){return (e.innerText||'').trim() && e.children.length<=3}).map(function(e){return (e.innerText||'').trim().split(String.fromCharCode(10))[0].trim()}).join('|');})()`);
+    return String(s || '').split('|');
+  };
+
+  // 展开一层：点一下看孩子出来没，没出来再点一下（文件夹是 toggle，点多了又会收回去）
+  const ensureOpen = async (folder, childName) => {
+    for (let i = 0; i < 3; i++) {
+      const names = await rowNames();
+      if (names.includes(childName)) return true;
+      console.log('  点开 ' + folder);
+      await tryClick(folder, false);
+      await sleep(900);
+    }
+    return (await rowNames()).includes(childName);
+  };
+
   let opened = await tryOpen();
   if (!opened) {
-    for (const s of segs) {
-      console.log('展开 ' + s + ': ' + await tryClick(s, false));
-      await sleep(900);
+    for (let i = 0; i < segs.length; i++) {
+      const child = i + 1 < segs.length ? segs[i + 1] : base;
+      if (!(await ensureOpen(segs[i], child))) { console.log('展不开 ' + segs[i]); break; }
       if (await tryOpen()) { opened = true; break; }
     }
   }
@@ -111,6 +128,11 @@ function splitChunks(s, size) {
   // 全选，准备覆盖
   await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, nativeVirtualKeyCode: 65, modifiers: 2, commands: ['selectAll'] });
   await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, nativeVirtualKeyCode: 65, modifiers: 2 });
+  await sleep(400);
+
+  // 再按一次 Delete，确保旧内容真的清空了（只靠 selectAll 有时没选中）
+  await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Delete', code: 'Delete', windowsVirtualKeyCode: 46, nativeVirtualKeyCode: 46 });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Delete', code: 'Delete', windowsVirtualKeyCode: 46, nativeVirtualKeyCode: 46 });
   await sleep(400);
 
   for (let i = 0; i < chunks.length; i++) {

@@ -17,7 +17,14 @@ function setLanHost(h) {
   wx.setStorageSync(KEYS.lanHost, h || '');
   lanCache.at = 0; // 换地址后立刻重探
 }
-function getLanToken() { return wx.getStorageSync(KEYS.lanToken) || ''; }
+function getLanToken() {
+  var t = wx.getStorageSync(KEYS.lanToken) || '';
+  if (t) return t;
+  // 没单独填令牌就退回配对码：电脑端 exe 的 device code 就是配对码本身
+  var code = '';
+  try { code = wx.getStorageSync('kc_device_code') || ''; } catch (e) {}
+  return code;
+}
 function setLanToken(t) {
   wx.setStorageSync(KEYS.lanToken, t || '');
   lanCache.at = 0;

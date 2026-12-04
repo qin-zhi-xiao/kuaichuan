@@ -19,7 +19,7 @@
   </view>
 </view>
 
-<!-- 添加设备：从「配置连接」页点进来的二级视图 -->
+<!-- 添加设备：先选通道，再填参数 -->
 <view class="screen" wx:elif="{{stage === 'add'}}">
   <view class="stack">
     <view class="row" style="justify-content:flex-start;align-items:center;margin-bottom:8rpx">
@@ -27,21 +27,58 @@
     </view>
 
     <view class="title-lg">添加设备</view>
-    <view class="sub" style="text-align:center;margin-top:14rpx">
-      在电脑上运行 kuaichuan.exe，控制台会显示配对码和动态确认码
-    </view>
 
-    <input class="input" style="margin-top:24rpx" placeholder="配对码"
-           placeholder-class="input-ph" value="{{code}}" bindinput="onCode"/>
+    <block wx:if="{{!addMode}}">
+      <view class="sub" style="text-align:center;margin-top:14rpx">选一种方式连上电脑</view>
 
-    <input class="input" style="margin-top:14rpx" placeholder="绑定确认码（控制台上的 6 位）"
-           placeholder-class="input-ph" value="{{confirmCode}}" bindinput="onConfirmCode"/>
+      <view class="box box-press pick-card" style="margin-top:26rpx" bindtap="pickAddLan">
+        <view class="title-md">局域网直连</view>
+        <view class="sub" style="margin-top:10rpx">同一 WiFi。填电脑地址和配对码，延迟最低，不花云端额度</view>
+      </view>
 
-    <view class="btn-primary" style="margin-top:24rpx" bindtap="testConnection">
-      {{testing ? '正在连接…' : '连接'}}
-    </view>
+      <view class="box box-press pick-card" style="margin-top:16rpx" bindtap="pickAddCloud">
+        <view class="title-md">云端添加</view>
+        <view class="sub" style="margin-top:10rpx">不同网络时用。在电脑控制台取配对码和确认码</view>
+      </view>
+    </block>
 
-    <view class="sub" style="text-align:center;margin-top:18rpx;font-size:22rpx">{{hint}}</view>
+    <block wx:elif="{{addMode === 'lan'}}">
+      <view class="sub" style="text-align:center;margin-top:14rpx">
+        电脑上运行 kuaichuan.exe，控制台会显示本机地址和配对码
+      </view>
+
+      <input class="input" style="margin-top:24rpx" placeholder="电脑地址，例如 192.168.1.10:8765"
+             placeholder-class="input-ph" value="{{lanHost}}" bindinput="onLanHost"/>
+
+      <input class="input" style="margin-top:14rpx" placeholder="配对码"
+             placeholder-class="input-ph" value="{{lanToken}}" bindinput="onLanToken"/>
+
+      <view class="btn-primary" style="margin-top:24rpx" bindtap="testLan">
+        {{lanTesting ? '正在连接…' : '连接'}}
+      </view>
+
+      <view class="sub" style="text-align:center;margin-top:18rpx;font-size:22rpx">{{hint}}</view>
+      <view class="btn-ghost" style="margin-top:14rpx" bindtap="pickAddCloud">改用云端添加</view>
+    </block>
+
+    <block wx:else>
+      <view class="sub" style="text-align:center;margin-top:14rpx">
+        在电脑上运行 kuaichuan.exe，控制台会显示配对码和动态确认码
+      </view>
+
+      <input class="input" style="margin-top:24rpx" placeholder="配对码"
+             placeholder-class="input-ph" value="{{code}}" bindinput="onCode"/>
+
+      <input class="input" style="margin-top:14rpx" placeholder="绑定确认码（控制台上的 6 位）"
+             placeholder-class="input-ph" value="{{confirmCode}}" bindinput="onConfirmCode"/>
+
+      <view class="btn-primary" style="margin-top:24rpx" bindtap="testConnection">
+        {{testing ? '正在连接…' : '连接'}}
+      </view>
+
+      <view class="sub" style="text-align:center;margin-top:18rpx;font-size:22rpx">{{hint}}</view>
+      <view class="btn-ghost" style="margin-top:14rpx" bindtap="pickAddLan">改用局域网直连</view>
+    </block>
   </view>
 </view>
 <!-- 第二段：配置连接（还没连过任何电脑时） -->
@@ -71,45 +108,21 @@
     <view class="btn-primary" style="margin-top:28rpx" bindtap="goAddDev">添加设备</view>
 
 
-    <view class="box" style="margin-top:20rpx">
+    <!-- 已发现的局域网设备：点它直接进这台电脑 -->
+    <view class="box box-press" wx:if="{{lanOk}}" style="margin-top:24rpx" bindtap="enterLanDevice">
       <view class="row">
-        <text style="font-size:26rpx">局域网直连</text>
-        <text class="sub" style="font-size:20rpx">{{lanOk ? '已连接' : '未发现'}}</text>
+        <text class="mono" style="font-size:27rpx">这台电脑</text>
+        <text class="sub" style="font-size:20rpx;color:#5fd08a">局域网直连</text>
       </view>
-
-      <block wx:if="{{lanOk}}">
-        <view class="row" style="margin-top:8rpx">
-          <text class="lan-dot">●</text>
-          <text class="sub mono" style="font-size:21rpx;color:#5fd08a">{{lanHost}}</text>
-        </view>
-        <view class="sub" style="font-size:20rpx;margin-top:4rpx">同一 WiFi，直连更快，不花云端额度</view>
-      </block>
-
-      <block wx:elif="{{!lanManual}}">
-        <view class="sub" style="font-size:20rpx;margin-top:4rpx">
-          同一 WiFi 下会自动连上；用流量时走云端，这里不用管
-        </view>
-        <view class="btn-ghost" style="margin-top:14rpx" bindtap="toggleLanManual">手动配置</view>
-      </block>
-
-      <block wx:else>
-        <input class="input" style="margin-top:14rpx" placeholder="例如 192.168.1.10:8765"
-               placeholder-class="input-ph" value="{{lanHost}}" bindinput="onLanHost"/>
-        <input class="input" style="margin-top:12rpx" placeholder="令牌（不填就是配对码）"
-               placeholder-class="input-ph" value="{{lanToken}}" bindinput="onLanToken"/>
-        <view class="btn-ghost" style="margin-top:14rpx" bindtap="testLan">
-          {{lanTesting ? '正在探测…' : '探测局域网'}}
-        </view>
-        <view class="btn-ghost" style="margin-top:12rpx" bindtap="toggleLanManual">收起</view>
-      </block>
+      <view class="sub mono" style="margin-top:8rpx;font-size:20rpx">{{lanHost}}</view>
     </view>
-
     <view class="row" style="margin-top:16rpx">
       <view class="btn-ghost" style="flex:1" bindtap="refresh">刷新</view>
       <view style="width:16rpx"></view>
       <view class="btn-ghost" style="flex:1" bindtap="toggleMock">{{mock ? '关闭模拟' : '先用模拟'}}</view>
     </view>
     <view class="sub" style="text-align:center;margin-top:20rpx;font-size:22rpx">{{hint}}</view>
+    <view class="sub" style="text-align:center;margin-top:6rpx;font-size:18rpx;color:#3a4048">build {{build}}</view>
   </view>
 </view>
 
@@ -166,6 +179,16 @@
       还没有窗口。点右上角的「+」新建一个。
     </view>
 
-    <view class="btn-ghost" style="margin-top:36rpx" bindtap="reconfigure">重新配置连接</view>
+    <!-- 新建窗口：终端 / 智能体在同一个选择页里选，设备页只留这一个入口 -->
+    <view class="box box-press" bindtap="openPicker" style="margin-top:16rpx">
+      <view class="row">
+        <text class="title-md">＋ 新建窗口</text>
+        <text class="sub">终端 / 智能体 ›</text>
+      </view>
+      <view class="sub" style="margin-top:8rpx;font-size:22rpx">每开一个窗口，电脑上就是一条独立的会话</view>
+    </view>
+
+    <view class="btn-ghost" style="margin-top:36rpx" bindtap="backSetup">切换设备</view>
+    <view class="sub" style="text-align:center;margin-top:8rpx;font-size:18rpx;color:#3a4048">build {{build}}</view>
   </view>
 </view>

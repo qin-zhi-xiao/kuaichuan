@@ -33,3 +33,14 @@ page { height: 100%; }
 .shell-desc { font-size: 22rpx; color: #7d848c; margin-top: 6rpx; }
 
 .shell-check { color: #e8eaed; font-size: 32rpx; }
+/* 自动检测：本机没装的环境 */
+.shell-off { opacity: .45; }
+.shell-badge {
+  margin-left: 10rpx;
+  padding: 0 8rpx;
+  font-size: 18rpx;
+  line-height: 26rpx;
+  color: #ffb4a2;
+  border: 1rpx solid #6b3a33;
+  border-radius: 6rpx;
+}

@@ -1,20 +1,91 @@
 var relay = require('../../utils/relay.js');
+var net = require('../../utils/net.js');
 
 var LABELS = { gitbash: 'Git Bash', cmd: 'CMD', powershell: 'PowerShell' };
+
+// 三个环境的默认描述（检测结果只是覆盖 ok 字段）
+var META = {
+  gitbash: { id: 'gitbash', label: 'Git Bash', desc: 'MINGW64 · 支持 git、node、npm' },
+  cmd: { id: 'cmd', label: 'CMD', desc: 'Windows 命令提示符' },
+  powershell: { id: 'powershell', label: 'PowerShell', desc: '对象管道 · 管理脚本' }
+};
+
+function buildShells(det) {
+  // det: { cur, list:[{id,ok}] }，没检测到就当作都可用
+  var out = [];
+  var map = {};
+  var list = (det && det.list) || [];
+  for (var i = 0; i < list.length; i++) map[list[i].id] = !!list[i].ok;
+  Object.keys(META).forEach(function (k) {
+    var m = META[k];
+    out.push({
+      id: m.id,
+      label: m.label,
+      desc: m.desc,
+      ok: det ? (map[m.id] !== false) : true,
+      known: !!det
+    });
+  });
+  return out;
+}
 
 Page({
   data: {
     shell: 'gitbash',
+    shells: buildShells(null),
     online: false,
     connectedName: '',
-    hint: ''
+    hint: '',
+    detected: false
   },
 
   onLoad: function () {
     var saved = wx.getStorageSync('kc_shell') || 'gitbash';
-    var self = this;
     this.setData({ shell: saved });
-    // 顺便刷一下设备在线状态
+    this.detect();
+    this.refreshOnline();
+  },
+
+  // 自动检测：问电脑端 /info 要 shells（有局域网地址才问得到）
+  detect: function () {
+    var self = this;
+    var host = net.getLanHost();
+    if (!host) {
+      this.setData({ hint: '未配置电脑地址，先按默认值选', detected: false });
+      return;
+    }
+    net.lanRequest('/info', 'GET').then(function (d) {
+      var shells = buildShells(d && d.shells);
+      var saved = self.data.shell;
+      var cur = shells.filter(function (x) { return x.id === saved; })[0];
+      var patch = { shells: shells, detected: true };
+      // 存的那个本机没装 → 自动跳到第一个可用的，并说明原因
+      if (cur && !cur.ok) {
+        var firstOk = shells.filter(function (x) { return x.ok; })[0];
+        if (firstOk) {
+          patch.shell = firstOk.id;
+          patch.hint = '本机没装 ' + LABELS[saved] + '，已自动选 ' + firstOk.label;
+          wx.setStorageSync('kc_shell', firstOk.id);
+        } else {
+          patch.hint = '这台电脑没检测到可用的终端环境';
+        }
+      } else {
+        patch.hint = '';
+      }
+      self.setData(patch);
+    }).catch(function () {
+      self.setData({ hint: '检测失败：电脑端没响应，先按默认值选', detected: false });
+    });
+  },
+
+  refreshOnline: function () {
+    var self = this;
+    if (net.getLanHost()) {
+      net.probeLan().then(function (alive) {
+        if (alive) self.setData({ online: true, connectedName: net.getLanHost() });
+      }).catch(function () {});
+      return;
+    }
     relay.listDevices().then(function (list) {
       var code = relay.getDeviceCode();
       var hit = null;
@@ -28,17 +99,37 @@ Page({
 
   pick: function (e) {
     var sh = e.currentTarget.dataset.shell;
+    var hit = this.data.shells.filter(function (x) { return x.id === sh; })[0];
+    if (hit && hit.ok === false) {
+      this.setData({ hint: '这台电脑没装 ' + (LABELS[sh] || sh) });
+      return;
+    }
     var self = this;
     this.setData({ shell: sh, hint: '正在切换…' });
     wx.setStorageSync('kc_shell', sh);
-    relay.termSetShell(sh).then(function () {
+    // 有局域网地址就直接打 exe 的 /shell（不依赖 net.pick 的判断，也不用云端）
+    var lanHost = net.getLanHost();
+    var act = lanHost
+      ? net.lanRequest('/shell', 'POST', { shell: sh })
+      : relay.termSetShell(sh);
+    act.then(function () {
       self.setData({ hint: '已切到 ' + (LABELS[sh] || sh) });
-      setTimeout(function () {
-        wx.navigateTo({ url: '/pages/terminal/terminal' });
-      }, 900);
-    }).catch(function () {
-      self.setData({ hint: '切换失败，检查电脑端是否在线' });
+      self.openTerminal();
+    }).catch(function (err) {
+      var why = (err && (err.errMsg || err.error || err.msg)) || '电脑端没响应';
+      self.setData({ hint: '切换失败：' + why });
     });
+  },
+
+  // 建一个终端窗口并进去（和首页「新建窗口」同一套 sid 规则）
+  openTerminal: function () {
+    var s = wx.getStorageSync('kc_sessions');
+    if (!Array.isArray(s)) s = [];
+    var n = s.filter(function (x) { return x.type === 'terminal'; }).length + 1;
+    var sid = 's' + Date.now().toString(36) + Math.floor(Math.random() * 100).toString(36);
+    s.push({ type: 'terminal', id: sid, title: '终端 ' + n });
+    wx.setStorageSync('kc_sessions', s);
+    wx.redirectTo({ url: '/pages/terminal/terminal?sid=' + sid });
   },
 
   back: function () { wx.navigateBack(); }

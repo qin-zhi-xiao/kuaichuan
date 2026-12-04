@@ -89,3 +89,15 @@ dist/*.lnk
 
 dist/.device-secret
 dist/.device-token
+# ---- 2026-12-04 起 ----
+# 运行时产物（不该进版本库）
+dist/*.out
+dist/*.err
+dist/kc_codex_*
+dist/*.log
+tools/bin/
+*.bak
+*.bak2
+*.bak-*
+docs/快传-作品创作说明.docx
+dist/ttyd.exe

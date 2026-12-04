@@ -1,14 +1,76 @@
 const http = require('http');
-const ENV = 'eval-lifecycle-d7gf433u22f6c2405';
+// 环境 ID 与存储方式都可用环境变量覆盖；新环境只提供 PostgreSQL，没有文档库 API，
+// 所以默认走进程内存（云托管单实例足够撑演示，重启后设备会自己重新心跳注册）。
+const ENV = process.env.KC_ENV || 'functional-smelt-d7ez3dy225874ca';
 // 服务密钥由云函数环境变量 KC_API_KEY 注入；切勿写回源码或提交到版本库
 const KEY = process.env.KC_API_KEY || "";
-if (!KEY) console.error("[kuaichuan-relay] 未配置 KC_API_KEY");
+const STORE = process.env.KC_STORE || 'mem';
+if (!KEY) console.error("[kuaichuan-relay] 未配置 KC_API_KEY（当前存储: " + STORE + "）");
 const BASE = 'https://' + ENV + '.api.tcloudbasegateway.com/v1/database/instances/(default)/databases/(default)';
-const PORT = process.env.PORT || 9000;
+const PORT = process.env.PORT || 80;
 const CMD = 'commands';
 const DEV = 'devices';
 
+// ---------------- 内存文档库：模拟我们用到的那几个 db() 调用 ----------------
+const MEM = { data: Object.create(null), seq: 1 };
+function memColl(p) {
+  const m = p.match(/^\/collections\/([^\/]+)\/documents/);
+  if (!m) return null;
+  const n = m[1];
+  if (!MEM.data[n]) MEM.data[n] = [];
+  return MEM.data[n];
+}
+function memMatch(doc, q) {
+  if (!q) return true;
+  for (const k of Object.keys(q)) {
+    const c = q[k];
+    if (c && typeof c === 'object' && !Array.isArray(c)) {
+      if ('$gt' in c) { if (!(Number(doc[k]) > Number(c.$gt))) return false; continue; }
+      if ('$in' in c) { if (!c.$in.includes(doc[k])) return false; continue; }
+      return false;
+    }
+    if (doc[k] !== c) return false;
+  }
+  return true;
+}
+function dbMem(method, path, body) {
+  const coll = memColl(path);
+  if (!coll) return {};
+  const qs = (path.split('?')[1] || '');
+  const qp = new URLSearchParams(qs);
+  const q = qp.get('query') ? JSON.parse(qp.get('query')) : null;
+  const limit = Number(qp.get('limit') || 20);
+  const order = qp.get('order') ? JSON.parse(qp.get('order')) : null;
+  const idm = path.match(/\/documents\/([^?\/]+)$/);
+  if (method === 'POST') {
+    const docs = (body && body.data) || [];
+    const ids = docs.map(function (d) {
+      const id = d._id || ('m' + (MEM.seq++) + '_' + Date.now());
+      const copy = Object.assign({}, d); copy._id = id; coll.push(copy); return id;
+    });
+    return { insertedIds: ids };
+  }
+  if (method === 'GET' && idm) return coll.find(function (d) { return d._id === decodeURIComponent(idm[1]); }) || {};
+  if (method === 'GET') {
+    let list = coll.filter(function (d) { return memMatch(d, q); });
+    if (order && order.length) {
+      const f = order[0].field, dir = order[0].direction === 'desc' ? -1 : 1;
+      list = list.slice().sort(function (a, b) { return (a[f] > b[f] ? 1 : a[f] < b[f] ? -1 : 0) * dir; });
+    }
+    return { list: list.slice(0, limit) };
+  }
+  if (method === 'PATCH') {
+    const sel = (body && body.query) || {};
+    const set = (body && body.data && body.data.$set) || {};
+    let n = 0;
+    coll.forEach(function (d) { if (memMatch(d, sel)) { Object.assign(d, set); n++; } });
+    return { updated: n };
+  }
+  return {};
+}
+
 async function db(method, path, body) {
+  if (STORE !== 'api') return dbMem(method, path, body);
   const opts = { method, headers: { 'Authorization': 'Bearer ' + KEY, 'Content-Type': 'application/json' } };
   if (body) opts.body = JSON.stringify(body);
   const r = await fetch(BASE + path, opts);
@@ -38,6 +100,31 @@ async function handle(req) {
     if (l.length) await db('PATCH', '/collections/' + DEV + '/documents', { query: { _id: l[0]._id }, data: { $set: payload } });
     else await db('POST', '/collections/' + DEV + '/documents', { data: [payload] });
     return { ok: true, code: code, token: mintDeviceToken(code) };
+  }
+  // 认领：手机端只凭「配对码」就接管这台电脑。
+  // 这是演示用的轻量方案——不走账号登录（那条路依赖已经停服的云函数），
+  // 代价是「知道配对码的人就能控这台电脑」，配对码只显示在电脑那一侧的窗口上。
+  if (a === 'claim') {
+    const code = String(req.code || '').trim();
+    const cc = String(req.confirmCode || '').trim();
+    if (!code) return { ok: false, error: 'missing code' };
+    const q = encodeURIComponent(JSON.stringify({ deviceCode: code }));
+    const f = await db('GET', '/collections/' + DEV + '/documents?query=' + q + '&limit=1');
+    const d = (f.list || [])[0];
+    if (!d) {
+      // 设备记录不见了（容器重启 / 内存态被清）：直接补一条已归属的记录。
+      // 电脑端下一轮 sync 才会看到 bound=true 继续干活，所以这里不能只报错。
+      const owner0 = 'pair:' + code;
+      await db('POST', '/collections/' + DEV + '/documents', {
+        data: [{ deviceCode: code, owner: owner0, lastSeen: Date.now(), createdAt: Date.now() }]
+      });
+      return { ok: true, owner: owner0, token: mintSess(owner0), created: true };
+    }
+    if (d.owner) return { ok: true, owner: d.owner, token: mintSess(d.owner), already: true };
+    if (d.confirmCode && cc && String(d.confirmCode) !== cc) return { ok: false, error: 'wrong confirmCode' };
+    const owner = 'pair:' + code;
+    await db('PATCH', '/collections/' + DEV + '/documents', { query: { _id: d._id }, data: { $set: { owner: owner } } });
+    return { ok: true, owner: owner, token: mintSess(owner) };
   }
   if (a === 'ping') {
     const p = await db('GET', '/collections/' + CMD + '/documents?limit=1');
@@ -311,10 +398,16 @@ function deviceFromToken(tok) {
 //   body  = base64url(uid + '|' + expireMs)      // + → - , / → _ , 去掉尾部 =
 //   token = body + '.' + hmacSha256(body, SESS_SECRET).hex.slice(0, 32)
 // 先用 HMAC 防伪造，再解析出 uid。任何一步不对都返回空串（= 匿名）。
-const SESS_SECRET = process.env.KC_SESS_SECRET || '';
+const SESS_SECRET = process.env.KC_SESS_SECRET || DEV_SECRET;
 const b64u = s => Buffer.from(s).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const unb64u = s => Buffer.from(s.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString();
 
+// 会话令牌：给「凭配对码认领」的手机端发一张，格式与 uidFromToken 完全一致。
+function mintSess(uid) {
+  const body = b64u(uid + '|' + (Date.now() + DEV_TTL_MS));
+  const sig = crypto.createHmac('sha256', SESS_SECRET).update(body).digest('hex').slice(0, 32);
+  return body + '.' + sig;
+}
 function uidFromToken(tok) {
   if (!tok || !SESS_SECRET) return '';
   const s = String(tok);
@@ -354,14 +447,20 @@ http.createServer((req, res) => {
     // 设备令牌：头部优先，其次 Authorization（老 exe 只发 Bearer）
     const dev = deviceFromToken(String(req.headers['x-kc-device'] || auth));
     const keyOk = tokenOk(auth);
-    if (!keyOk && !dev && act !== 'device_auth') {
+    // 云托管：平台会注入 x-wx-openid（走 callContainer 时的用户身份）。
+    // 有它就说明请求来自同环境的小程序，不再要求 API Key —— 客户端不该带密钥。
+    const wxOpenid = String(req.headers['x-wx-openid'] || '');
+    const fromWx = !!wxOpenid;
+    // 会话令牌（手机端「配对码认领」后拿到的那张）也算合法身份
+    const uidTok = uidFromToken(String(req.headers['x-kc-token'] || ''));
+    if (!keyOk && !dev && !fromWx && !uidTok && act !== 'device_auth' && act !== 'claim') {
       res.writeHead(401, Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, cors));
       return res.end(JSON.stringify({ ok: false, error: KEY ? 'unauthorized' : 'KC_API_KEY 未配置' }));
     }
     // 调用方身份：小程序网关会把登录 token 透传成 x-kc-token。
     // 这个 token 和 kuaichuan-fn 用的是同一套签发规则，所以能直接解出 uid。
     // 解不出来就是匿名调用 —— 匿名一律当「没有自己的设备」处理。
-    p.uid = uidFromToken(req.headers['x-kc-token']) || '';
+    p.uid = uidTok || wxOpenid || '';
     // 设备令牌只能操作自己那台设备：客户端报的 deviceCode 一律覆盖成令牌里的。
     if (dev) {
       if (p.deviceCode && String(p.deviceCode) !== dev) {

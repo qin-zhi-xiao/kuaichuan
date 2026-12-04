@@ -147,3 +147,24 @@ page { height: 100%; }
   padding: 14rpx 0;
   margin-bottom: 8rpx;
 }
+/* ---- 接管屏幕：待确认条 ---- */
+.pick-on { color: #7ee2b8; }
+.ask {
+  margin: 0 24rpx 12rpx;
+  padding: 20rpx 22rpx;
+  border-radius: 18rpx;
+  background: #1b2320;
+  border: 1rpx solid #2f4a3f;
+}
+.ask-q { display: block; color: #cfe9df; font-size: 26rpx; line-height: 36rpx; margin-bottom: 14rpx; }
+.ask-opts { display: flex; flex-direction: column; }
+.ask-btn {
+  display: flex; align-items: center;
+  padding: 16rpx 18rpx; margin-top: 10rpx;
+  border-radius: 14rpx; background: #22302a; border: 1rpx solid #34524a;
+}
+.ask-btn:active { background: #2b3f37; }
+.ask-yes { background: #23402f; border-color: #3d6b52; }
+.ask-n { color: #8fd3b6; font-size: 26rpx; margin-right: 14rpx; }
+.ask-t { color: #e8f3ee; font-size: 26rpx; flex: 1; }
+.pty-hint { margin: 0 24rpx 8rpx; color: #7c8f88; font-size: 22rpx; }

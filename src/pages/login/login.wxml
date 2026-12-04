@@ -18,6 +18,8 @@
 
       <view class="lg-btn" style="margin-top:16rpx" bindtap="showEmail"><text>用邮箱和密码登录</text><text class="lg-soon">即将开放</text></view>
       <view class="login-tip">适合以后用 App 端</view>
+
+      <view class="lg-lan" bindtap="lanOnly">云端连不上？直接连电脑（局域网）→</view>
     </view>
   </block>
 

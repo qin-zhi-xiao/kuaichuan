@@ -33,7 +33,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const VERSION: &str = "1.5.0";
 
 /// 项目自带的云函数网关（教育版环境）。用户不传 --gw 时用它，开箱即用。
-const DEFAULT_GW: &str = "https://eval-lifecycle-d7gf433u22f6c2405-1520376176.ap-shanghai.app.tcloudbase.com/kuaichuan";
+const DEFAULT_GW: &str = "https://relay-356645-10-1544826374.sh.run.tcloudbase.com";
 
 // ---- 云端轮询的额度控制 ----
 // 教育体验版是按「云函数调用次数 + 数据库读写次数」扣资源点的，一个 sync 就是
@@ -391,6 +391,9 @@ struct AgentInfo {
     exe: String,
     path: String,
     version: String,
+    // 能不能真的对话（装了 ≠ 能用）：Ollama 要服务在跑、dsh 只有交互式
+    ok: bool,
+    note: String,
 }
 
 #[derive(Clone)]
@@ -846,6 +849,32 @@ fn handle_conn(mut stream: TcpStream, app: App) {
             close_session(sid.trim());
             respond(&mut stream, 200, "{\"ok\":true}", "application/json");
         }
+        // 局域网切换终端环境：记下选择并丢弃当前会话，下次取屏时会用新 shell 重建
+        ("POST", "/shell") => {
+            let sh = json_str(&body_str, "shell").unwrap_or_default();
+            let sh = sh.trim().to_lowercase();
+            if !["gitbash", "cmd", "powershell"].contains(&sh.as_str()) {
+                respond(&mut stream, 400, "{\"ok\":false,\"error\":\"unknown shell\"}", "application/json");
+                return;
+            }
+            if let Ok(mut g) = TERM_SHELL.lock() {
+                *g = Some(sh.clone());
+            }
+            term_reset();
+            klog(&format!("    [term] 局域网 /shell 切到 {}", sh));
+            let body = format!("{{\"ok\":true,\"shell\":\"{}\"}}", sh);
+            respond(&mut stream, 200, &body, "application/json");
+        }
+        ("GET", "/shell") => {
+            let cur = TERM_SHELL
+                .lock()
+                .ok()
+                .and_then(|q| q.clone())
+                .or_else(|| CUR_SHELL.lock().ok().and_then(|q| q.clone()))
+                .unwrap_or_else(|| String::from("gitbash"));
+            let body = format!("{{\"ok\":true,\"shell\":\"{}\",\"shells\":{}}}", esc(&cur), shells_json());
+            respond(&mut stream, 200, &body, "application/json");
+        }
         ("GET", "/raw") => {
             let s = if let Ok(g) = TERM.lock() {
                 match g.as_ref() {
@@ -858,6 +887,161 @@ fn handle_conn(mut stream: TcpStream, app: App) {
             let tail = if s.len() > 3000 { &s[s.len() - 3000..] } else { &s[..] };
             let body = format!("{{\"ok\":true,\"len\":{},\"raw\":\"{}\"}}", s.len(), esc(tail));
             respond(&mut stream, 200, &body, "application/json");
+        }
+        // ---------------- 智能体独立会话（P1：和终端各占一块屏）----------------
+        ("GET", "/agent/screen") => {
+            let (q, t) = agent_newest();
+            // state 只看会话在不在（以前看的是「记过的命令」，
+            // 会话被关掉后还一直报 live，客户端以为连着，发消息才报错）
+            let live = ATERM.lock().map(|g| g.is_some()).unwrap_or(false);
+            let cmd = AGENT_CMD.lock().ok().and_then(|x| x.clone()).unwrap_or_default();
+            let body = format!(
+                "{{\"ok\":true,\"seq\":{},\"cols\":{},\"rows\":{},\"state\":\"{}\",\"cmd\":\"{}\",\"screen\":\"{}\"}}",
+                q, TERM_COLS, TERM_ROWS, if live { "live" } else { "idle" }, esc(&cmd), esc(&t)
+            );
+            respond(&mut stream, 200, &body, "application/json");
+        }
+        // ---- 结构化事件通道：claude -p --output-format stream-json ----
+        // 不再从 VT 屏幕里刮文本。stdout 每行就是一个 JSON 事件，
+        // 我们只按序存下来，由小程序自己 JSON.parse 后渲染。
+        ("POST", "/agent/run") => {
+            let text = json_str(&body_str, "text").unwrap_or_default();
+            let agent = json_str(&body_str, "agent").unwrap_or_default();
+            if text.trim().is_empty() {
+                respond(&mut stream, 400, "{\"ok\":false,\"error\":\"empty text\"}", "application/json");
+            } else {
+                match agent_run_start(&text, &agent) {
+                    Ok(()) => respond(&mut stream, 200, "{\"ok\":true}", "application/json"),
+                    Err(e) => {
+                        let body = format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e));
+                        respond(&mut stream, 409, &body, "application/json");
+                    }
+                }
+            }
+        }
+        ("GET", p2) if p2.starts_with("/agent/events") => {
+            let since: u64 = path_full
+                .split('?')
+                .nth(1)
+                .unwrap_or("")
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("since="))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            let (now, busy, items) = agent_events_since(since);
+            let mut arr = String::new();
+            for (seq, line) in items {
+                if !arr.is_empty() {
+                    arr.push(',');
+                }
+                arr.push_str(&format!("{{\"seq\":{},\"line\":\"{}\"}}", seq, esc(&line)));
+            }
+            let body = format!(
+                "{{\"ok\":true,\"now\":{},\"busy\":{},\"events\":[{}]}}",
+                now, busy, arr
+            );
+            respond(&mut stream, 200, &body, "application/json");
+        }
+        ("POST", "/agent/start") => {
+            let cmd = json_str(&body_str, "cmd").unwrap_or_default();
+            agent_pty_reset();
+            match ensure_agent_term(&cmd) {
+                Ok(()) => respond(&mut stream, 200, "{\"ok\":true}", "application/json"),
+                Err(e) => {
+                    let body = format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e));
+                    respond(&mut stream, 500, &body, "application/json");
+                }
+            }
+        }
+        ("POST", "/agent/input") => {
+            let text = json_str(&body_str, "text").unwrap_or_default();
+            if text.is_empty() {
+                respond(&mut stream, 400, "{\"ok\":false,\"error\":\"empty text\"}", "application/json");
+            } else {
+                match agent_input(&text) {
+                    Ok(()) => respond(&mut stream, 200, "{\"ok\":true}", "application/json"),
+                    Err(e) => {
+                        let body = format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e));
+                        respond(&mut stream, 500, &body, "application/json");
+                    }
+                }
+            }
+        }
+        ("POST", "/agent/stop") => {
+            agent_pty_reset();
+            respond(&mut stream, 200, "{\"ok\":true}", "application/json");
+        }
+        // ---------------- 局域网流式终端（v1.7 增量通道）----------------
+        // 整屏快照：手机进终端页先取这一帧，之后用 /events 增量追。
+        ("GET", "/screen") => {
+            let _ = ensure_term();
+            let (q, t) = term_newest();
+            let body = format!(
+                "{{\"ok\":true,\"seq\":{},\"cols\":{},\"rows\":{},\"screen\":\"{}\"}}",
+                q, TERM_COLS, TERM_ROWS, esc(&t)
+            );
+            respond(&mut stream, 200, &body, "application/json");
+        }
+        // 按键：原样写进 ConPTY。\r 是回车，方向键是 \x1b[A —— 不要替客户端补换行。
+        ("POST", "/input") => {
+            let text = json_str(&body_str, "text").unwrap_or_default();
+            if text.is_empty() {
+                respond(&mut stream, 400, "{\"ok\":false,\"error\":\"empty text\"}", "application/json");
+                return;
+            }
+            match term_input(&text) {
+                Ok(_) => respond(&mut stream, 200, "{\"ok\":true}", "application/json"),
+                Err(e) => {
+                    let body = format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e));
+                    respond(&mut stream, 500, &body, "application/json");
+                }
+            }
+        }
+        // SSE：一条长连接，逐帧推整屏快照；?since=<seq> 断线续传
+        ("GET", "/events") => {
+            let mut since: u64 = 0;
+            if let Some(qs) = path_full.split('?').nth(1) {
+                for kv in qs.split('&') {
+                    if let Some(v) = kv.strip_prefix("since=") {
+                        since = v.parse().unwrap_or(0);
+                    }
+                }
+            }
+            if let Err(e) = ensure_term() {
+                let body = format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e));
+                respond(&mut stream, 500, &body, "application/json");
+                return;
+            }
+            // 响应头手写：这条连接要一直挂着，respond() 会算 Content-Length 然后收尾
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n\
+                        Cache-Control: no-cache, no-transform\r\nConnection: keep-alive\r\n\
+                        X-Accel-Buffering: no\r\nAccess-Control-Allow-Origin: *\r\n\r\n";
+            if stream.write_all(head.as_bytes()).is_err() || stream.flush().is_err() {
+                return;
+            }
+            klog(&format!("    [sse] /events 连上 since={}", since));
+            let mut last_beat = now_ms();
+            loop {
+                let (q, t) = term_drain(since);
+                if !t.is_empty() {
+                    since = q;
+                    let ev = format!(
+                        "id: {}\ndata: {{\"seq\":{},\"screen\":\"{}\"}}\n\n",
+                        q, q, esc(&t)
+                    );
+                    if stream.write_all(ev.as_bytes()).is_err() { break; }
+                    if stream.flush().is_err() { break; }
+                    last_beat = now_ms();
+                } else {
+                    thread::sleep(Duration::from_millis(30));
+                    if now_ms().saturating_sub(last_beat) >= 15000 {
+                        if stream.write_all(b": ping\n\n").is_err() { break; }
+                        if stream.flush().is_err() { break; }
+                        last_beat = now_ms();
+                    }
+                }
+            }
+            klog("    [sse] /events 断开");
         }
         ("GET", "/owner") => {
             // 注意：不要把「调用失败」伪装成「模式不支持」，
@@ -1001,12 +1185,13 @@ fn handle_conn(mut stream: TcpStream, app: App) {
         ("GET", "/info") => {
             let agents = app.agents.lock().unwrap().clone();
             let body = format!(
-                "{{\"ok\":true,\"host\":\"{}\",\"user\":\"{}\",\"os\":\"{}\",\"version\":\"{}\",\"agents\":{}}}",
+                "{{\"ok\":true,\"host\":\"{}\",\"user\":\"{}\",\"os\":\"{}\",\"version\":\"{}\",\"agents\":{},\"shells\":{}}}",
                 esc(&hostname()),
                 esc(&username()),
                 esc(&env::consts::OS),
                 VERSION,
-                agents_json(&agents)
+                agents_json(&agents),
+                shells_json()
             );
             respond(&mut stream, 200, &body, "application/json");
         }
@@ -1581,11 +1766,25 @@ fn detect_agents() -> Vec<AgentInfo> {
             } else {
                 probe_version(&path)
             };
+            // 「装上」和「能对话」是两件事，这里按名字判可用性
+            let (ok, note) = if name.contains("Harness") {
+                (false, String::from("交互式应用，暂不支持在这里对话"))
+            } else if name.contains("Ollama") {
+                if ver.contains("could not connect") {
+                    (false, String::from("服务没在跑：先执行 ollama serve"))
+                } else {
+                    (true, String::new())
+                }
+            } else {
+                (true, String::new())
+            };
             AgentInfo {
                 name: name.to_string(),
                 exe: exe,
                 path: path.to_string_lossy().to_string(),
                 version: ver,
+                ok: ok,
+                note: note,
             }
         }));
     }
@@ -1659,11 +1858,13 @@ fn agents_json(list: &[AgentInfo]) -> String {
         .iter()
         .map(|a| {
             format!(
-                "{{\"name\":\"{}\",\"exe\":\"{}\",\"path\":\"{}\",\"version\":\"{}\"}}",
+                "{{\"name\":\"{}\",\"exe\":\"{}\",\"path\":\"{}\",\"version\":\"{}\",\"ok\":{},\"note\":\"{}\"}}",
                 esc(&a.name),
                 esc(&a.exe),
                 esc(&a.path),
-                esc(&a.version)
+                esc(&a.version),
+                a.ok,
+                esc(&a.note)
             )
         })
         .collect();
@@ -1940,6 +2141,8 @@ fn run_cloud(cfg: Config) {
     let dev_coll = if cfg.project.is_empty() { String::from("devices") } else { format!("devices.{}", cfg.project) };
 
     let mut tick: u64 = 0;
+    let start = Instant::now();
+    let trace = std::env::var("KC_GW_TRACE").ok().map(|v| v == "1").unwrap_or(false);
     loop {
         // 心跳：每 8 轮（约 12 秒）写一次设备信息
         if tick % 8 == 0 {
@@ -2288,6 +2491,8 @@ fn run_gateway(mut cfg: Config) {
     let mut last_term_seq: u64 = 0;
     let mut last_hb: u128 = 0;
     let mut last_scan: u128 = 0;
+    let start = Instant::now();
+    let trace = std::env::var("KC_GW_TRACE").ok().map(|v| v == "1").unwrap_or(false);
     loop {
         // 心跳与重扫描改为时间驱动：长轮询后循环周期不再固定
         let now = now_ms();
@@ -2334,6 +2539,10 @@ fn run_gateway(mut cfg: Config) {
         );
         match gw_call(&cfg.gw_url, &cred, &body) {
             Ok(resp) => {
+                // 诊断用：每次 sync 打一行，方便数调用次数（默认安静，只有 KC_GW_TRACE=1 时才打）
+                if trace {
+                    println!("  [sync] t={}ms hold={} burst={}", start.elapsed().as_millis(), hold, WAKE_BURST.load(Ordering::Relaxed));
+                }
                 if !fast && resp_has_work(&resp) {
                     WAKE_BURST.store(KC_WAKE_BURST, Ordering::Relaxed);
                     println!("  → 云端有活儿，进入 {} 轮快轮询", KC_WAKE_BURST);
@@ -2790,6 +2999,32 @@ fn bash_path() -> String {
     String::from("bash.exe")
 }
 
+/// 本机可用的终端环境（给小程序「选择终端环境」页做自动检测用）
+/// 返回 {"cur":"gitbash","list":[{"id":"gitbash","ok":true}, ...]}
+fn shells_json() -> String {
+    let bash_ok = Path::new(&bash_path()).is_file();
+    let cmd_ok = Path::new(r"C:\Windows\System32\cmd.exe").is_file();
+    let ps_ok = [
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        r"C:\Windows\System32\powershell.exe",
+    ]
+    .iter()
+    .any(|p| Path::new(p).is_file());
+    let cur = TERM_SHELL
+        .lock()
+        .ok()
+        .and_then(|q| q.clone())
+        .or_else(|| CUR_SHELL.lock().ok().and_then(|q| q.clone()))
+        .unwrap_or_else(|| String::from("gitbash"));
+    format!(
+        "{{\"cur\":\"{}\",\"list\":[{{\"id\":\"gitbash\",\"ok\":{}}},{{\"id\":\"cmd\",\"ok\":{}}},{{\"id\":\"powershell\",\"ok\":{}}}]}}",
+        esc(&cur),
+        bash_ok,
+        cmd_ok,
+        ps_ok
+    )
+}
+
 /// 往原始流里追加，只保留尾部 256KB，避免长会话吃内存
 fn push_raw(raw: &std::sync::Arc<Mutex<String>>, text: &str) {
     if let Ok(mut r) = raw.lock() {
@@ -2962,17 +3197,24 @@ fn ensure_term2() -> Result<bool, String> {
     if use_pty {
         #[cfg(windows)]
         {
-            let which = TERM_SHELL.lock().ok().and_then(|q| q.clone()).unwrap_or_else(|| String::from("gitbash"));
-            let cmdline = match which.as_str() {
-                "cmd" => String::from("cmd.exe /K"),
-                "powershell" => String::from("powershell.exe -NoLogo"),
-                _ => format!("\"{}\" --norc --noprofile -i", bash_path()),
+            // 环境变量优先：方便在不动云端配置的情况下换 shell 调试（KC_TERM_SHELL=cmd）
+            let which = env::var("KC_TERM_SHELL").ok()
+                .or_else(|| TERM_SHELL.lock().ok().and_then(|q| q.clone()))
+                .unwrap_or_else(|| String::from("gitbash"));
+            let cmdline = match env::var("KC_TERM_CMD").ok() {
+                // 调试：整条命令行直接覆盖（KC_TERM_CMD="cmd.exe /c echo hi"）
+                Some(c) => c,
+                None => match which.as_str() {
+                    "cmd" => String::from("cmd.exe /K"),
+                    "powershell" => String::from("powershell.exe -NoLogo"),
+                    _ => format!("\"{}\" --norc --noprofile -i", bash_path()),
+                },
             };
             klog(&format!("    [终端] 启动 shell = {}", cmdline));
             if let Ok(mut c) = CUR_SHELL.lock() {
                 *c = Some(which.clone());
             }
-            let p = match pty::spawn(&cmdline, 120, 40) {
+            let p = match pty::spawn(&cmdline, TERM_COLS, TERM_ROWS) {
                 Ok(p) => p,
                 Err(e) => {
                     klog(&format!("    [pty] 创建失败，回退管道: {}", e));
@@ -2987,22 +3229,20 @@ fn ensure_term2() -> Result<bool, String> {
             let s = seq.clone();
             let rawbuf = raw.clone();
             // 本会话的世代号：旧会话的线程即使还活着，也不会再污染屏幕
-            let my_gen = {
-                let mut g2 = SCREEN_GEN.lock().unwrap_or_else(|e| e.into_inner());
-                *g2 += 1;
-                *g2
-            };
+            let my_gen = vt_gen_bump("term");
             thread::spawn(move || {
                 let mut tmp = [0u8; 4096];
+                let mut total = 0usize;
                 loop {
                     match reader.read(&mut tmp) {
-                        Ok(0) => { klog("    [pty] 读取结束: EOF"); break; }
+                        Ok(0) => { klog(&format!("    [pty] 读取结束: EOF 共 {} 字节", total)); break; }
                         Ok(n) => {
+                            total += n;
 
                             let chunk = String::from_utf8_lossy(&tmp[..n]).to_string();
                             push_raw(&rawbuf, &chunk); // 原始流：给命令执行用
                             // 先灌进屏幕网格，只有画面变化时推整屏快照
-                            if let Some(snap) = vt_feed(my_gen, &chunk) {
+                            if let Some(snap) = vt_feed("term", my_gen, &chunk) {
                                 push_chunk(&b, &s, snap);
                             }
                         }
@@ -3086,13 +3326,373 @@ fn term_reset() {
     if let Ok(mut g) = TERM.lock() {
         *g = None;
     }
-    if let Ok(mut s) = SCREEN.lock() {
-        *s = None;
-    }
+    vt_clear("term");
+    vt_gen_bump("term");
     if let Ok(mut c) = CUR_SHELL.lock() {
         *c = None;
     }
     klog("    [终端] 会话已重置");
+}
+
+// ── 智能体会话 ────────────────────────────────────────────────
+// 智能体（Claude Code 这类）也要在 PTY 里跑，才能「问一句、答一句」。
+// 但它不能和终端抢同一块屏：终端那边是用户在用的 shell，
+// 所以这里单独开一份会话，屏幕也单独一份（key = "agent"）。
+static ATERM: Mutex<Option<TermSession>> = Mutex::new(None);
+static AGENT_CMD: Mutex<Option<String>> = Mutex::new(None);
+
+// ---- 结构化事件：claude -p --output-format stream-json ----
+// 每行一个 JSON 事件，原样排队；小程序那边 JSON.parse 后按 type 渲染。
+static AEV: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
+static AEV_SEQ: Mutex<u64> = Mutex::new(0);
+static ASESS: Mutex<Option<String>> = Mutex::new(None);
+static ABUSY: Mutex<Option<std::process::Child>> = Mutex::new(None);
+
+fn agent_events_since(since: u64) -> (u64, bool, Vec<(u64, String)>) {
+    let now = *AEV_SEQ.lock().unwrap_or_else(|e| e.into_inner());
+    let busy = ABUSY.lock().map(|g| g.is_some()).unwrap_or(false);
+    let items = AEV
+        .lock()
+        .map(|v| v.iter().filter(|(s, _)| *s > since).cloned().collect())
+        .unwrap_or_default();
+    (now, busy, items)
+}
+
+fn cmd_quote(s: &str) -> String {
+    format!("\"{}\"", s.replace('"', "'").replace('\r', " ").replace('\n', " "))
+}
+
+fn agent_ev_push(line: &str) {
+    let seq = {
+        let mut s = AEV_SEQ.lock().unwrap_or_else(|e| e.into_inner());
+        *s += 1;
+        *s
+    };
+    if let Ok(mut v) = AEV.lock() {
+        v.push((seq, line.to_string()));
+        if v.len() > 600 {
+            let cut = v.len() - 600;
+            v.drain(0..cut);
+        }
+    }
+    // 记住 session_id：多轮对话要靠 --resume 接上同一段上下文
+    if let Some(i) = line.find("\"session_id\":\"") {  // 14 个字符：引号+session_id+引号+冒号+引号
+        let rest = &line[i + 14..];
+        if let Some(j) = rest.find('"') {
+            let sid = rest[..j].to_string();
+            if !sid.is_empty() {
+                if let Ok(mut s) = ASESS.lock() {
+                    *s = Some(sid);
+                }
+            }
+        }
+    }
+}
+
+/// 从 ~/.claude/settings.json 里借 DeepSeek 的 key（Hermes 需要 DEEPSEEK_API_KEY 环境变量）
+fn deepseek_key() -> Option<String> {
+    let p = std::env::var("USERPROFILE").ok()? + "\\.claude\\settings.json";
+    let s = std::fs::read_to_string(p).ok()?;
+    let i = s.find("\"ANTHROPIC_AUTH_TOKEN\"")?;
+    let rest = &s[i..];
+    let c = rest.find(':')?;
+    let after = &rest[c + 1..];
+    let q1 = after.find('"')?;
+    let after2 = &after[q1 + 1..];
+    let q2 = after2.find('"')?;
+    Some(after2[..q2].to_string())
+}
+
+static RUN_ID: Mutex<u64> = Mutex::new(0);
+
+fn agent_run_start(text: &str, agent: &str) -> Result<(), String> {
+    if ABUSY.lock().map(|g| g.is_some()).unwrap_or(false) {
+        return Err(String::from("上一条还在跑，等它结束再发"));
+    }
+    if let Ok(mut v) = AEV.lock() {
+        v.clear();
+    }
+    if let Ok(mut s) = AEV_SEQ.lock() {
+        *s = 0;
+    }
+
+    let prompt = text.to_string();
+    let resume = ASESS.lock().ok().and_then(|x| x.clone());
+    klog(&format!("    [agent-run] claude -p {} resume={:?}", prompt, resume));
+
+    // 参数分开传给 cmd.exe：由 Windows 负责给带空格的参数加引号。
+    // 以前把整条命令拼成一个字符串塞进 /c，Rust 会再包一层引号，
+    // claude 收到的是 "\"sid\"" 这种带引号的参数 → --resume 永远报不是 UUID。
+    // 按智能体给不同的命令行：claude 用 stream-json（一行一个 JSON），
+    // codex 直接 exec 出纯文本（我们再把每行包成 {"type":"text"}）。
+    let low = agent.to_ascii_lowercase();
+    let is_codex = low.contains("codex");
+    let is_hermes = low.contains("hermes");
+    // dsh / ollama 没有可用的单发模式（dsh 是 profile 启动器，ollama 本机没装）
+    if low.contains("ollama") {
+        return Err(String::from("这台没装 ollama"));
+    }
+    if low.contains("harness") || low == "dsh" {
+        return Err(String::from("DeepSeek Harness 是交互式应用，暂不支持在这里对话"));
+    }
+    let mut args: Vec<String> = if is_hermes {
+        vec![
+            String::from("/c"),
+            String::from("hermes"),
+            String::from("-m"),
+            String::from("deepseek-chat"),
+            String::from("--provider"),
+            String::from("deepseek"),
+            String::from("-z"),
+            prompt,
+        ]
+    } else if is_codex {
+        vec![
+            String::from("/c"),
+            String::from("codex"),
+            String::from("exec"),
+            String::from("--skip-git-repo-check"),
+            prompt,
+        ]
+    } else {
+        vec![
+            String::from("/c"),
+            String::from("claude"),
+            String::from("-p"),
+            prompt,
+            String::from("--output-format"),
+            String::from("stream-json"),
+            String::from("--verbose"),
+        ]
+    };
+    // 不再用 --resume：同一 cwd 下 claude 有时找不到刚建的会话（No conversation found），
+    // 多轮上下文改由小程序把最近几条消息拼进 prompt，行为更可预期。
+    let _ = resume;
+    // codex 必须在「自己的控制台」里初始化 app-server（它要建命名管道）。
+    // 从没有控制台的常驻进程直接拉，会报 failed to initialize in-process app-server client: 拒绝访问。
+    // 做法：写一个 .bat，用 start /min /wait 给它一个最小化的控制台，输出重定向到临时文件，跑完再读。
+    if is_codex {
+        // 别写 %TEMP%：我们的沙箱不让写那儿（os error 5），放 exe 自己旁边最稳
+        let base = std::env::current_exe().ok().and_then(|p| p.parent().map(|x| x.to_path_buf())).unwrap_or_else(std::env::temp_dir);
+        let bat = base.join("kc_codex_run.bat");
+        let outfile = base.join("kc_codex_out.txt");
+        let _ = std::fs::remove_file(&outfile);
+        let safe = text.replace('"', "'").replace('\n', " ").replace('\r', " ");
+        let script = format!(
+            "@echo off\r\ncodex exec --skip-git-repo-check \"{}\" > \"{}\" 2>&1\r\n",
+            safe,
+            outfile.display()
+        );
+        if let Err(e) = std::fs::write(&bat, script) {
+            return Err(format!("写临时脚本失败: {} | {}", bat.display(), e));
+        }
+        let mut c = Command::new("cmd.exe");
+        c.args([
+            "/c",
+            "start",
+            "/min",
+            "/wait",
+            "",
+            bat.to_str().unwrap_or("kc_codex_run.bat"),
+        ]);
+        c.stdin(Stdio::null());
+        let mut child = c.spawn().map_err(|e| format!("起 codex 失败: {}", e))?;
+        let _ = child.wait();
+        if let Ok(s) = std::fs::read_to_string(&outfile) {
+            for line in s.lines() {
+                let t = line.trim();
+                if t.is_empty() {
+                    continue;
+                }
+                agent_ev_push(&format!(
+                    "{{\"type\":\"text\",\"text\":\"{}\"}}",
+                    esc(t)
+                ));
+            }
+        }
+        agent_ev_push("{\"type\":\"result\",\"subtype\":\"success\"}");
+        klog("    [agent-run] codex 结束");
+        return Ok(());
+    }
+
+    let mut c = Command::new("cmd.exe");
+    if is_hermes {
+        if let Some(k) = deepseek_key() {
+            c.env("DEEPSEEK_API_KEY", k);
+        }
+    }
+    c.args(&args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if is_codex || is_hermes {
+        // 这两个都会去读 stdin，不关掉就会一直等输入
+        c.stdin(Stdio::null());
+    } else {
+        c.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = c.spawn().map_err(|e| format!("起 claude 失败: {}", e))?;
+    let out = child.stdout.take().ok_or("拿不到 stdout")?;
+    let err = child.stderr.take().ok_or("拿不到 stderr")?;
+    let my_run = {
+        let mut r = RUN_ID.lock().unwrap_or_else(|e| e.into_inner());
+        *r += 1;
+        *r
+    };
+    if let Ok(mut g) = ABUSY.lock() {
+        *g = Some(child);
+    }
+
+    // 看门狗：90 秒还没结果就杀掉，并把原因写成事件（Hermes 这种会一直挂着不返回）
+    thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(90));
+        let cur = *RUN_ID.lock().unwrap_or_else(|e| e.into_inner());
+        if cur != my_run {
+            return; // 已经是后面某一次运行了
+        }
+        let mut killed = false;
+        if let Ok(mut g) = ABUSY.lock() {
+            if let Some(mut ch) = g.take() {
+                let _ = ch.kill();
+                killed = true;
+            }
+        }
+        if killed {
+            agent_ev_push("{\"type\":\"stderr\",\"text\":\"超过 90 秒没有返回，已终止\"}");
+            agent_ev_push("{\"type\":\"result\",\"subtype\":\"timeout\"}");
+            klog("    [agent-run] 看门狗超时终止");
+        }
+    });
+
+    thread::spawn(move || {
+        use std::io::BufRead;
+        let r = std::io::BufReader::new(out);
+        for line in r.lines().flatten() {
+            let t = line.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if is_codex || is_hermes {
+                agent_ev_push(&format!("{{\"type\":\"text\",\"text\":\"{}\"}}", esc(t)));
+            } else {
+                agent_ev_push(t);
+            }
+        }
+        // 出错信息也当成一条事件，省得用户只看到「没反应」
+        let re = std::io::BufReader::new(err);
+        for line in re.lines().flatten() {
+            let t = line.trim();
+            if t.is_empty() {
+                continue;
+            }
+            agent_ev_push(&format!("{{\"type\":\"stderr\",\"text\":\"{}\"}}", esc(t)));
+        }
+        if let Ok(mut g) = ABUSY.lock() {
+            if let Some(mut ch) = g.take() {
+                let _ = ch.wait();
+            }
+        }
+        if is_codex || is_hermes {
+            agent_ev_push("{\"type\":\"result\",\"subtype\":\"success\"}");
+        }
+        klog("    [agent-run] 结束");
+    });
+    Ok(())
+}
+
+fn agent_run_stop() {
+    if let Ok(mut g) = ABUSY.lock() {
+        if let Some(mut ch) = g.take() {
+            let _ = ch.kill();
+        }
+    }
+}
+
+fn agent_pty_reset() {
+    if let Ok(mut g) = ATERM.lock() {
+        *g = None;
+    }
+    if let Ok(mut c) = AGENT_CMD.lock() {
+        *c = None; // 会话没了，命令也别留着骗人
+    }
+    vt_clear("agent");
+    vt_gen_bump("agent");
+    klog("    [agent-pty] 会话已重置");
+}
+
+fn ensure_agent_term(cmd: &str) -> Result<(), String> {
+    let mut g = ATERM.lock().map_err(|e| format!("agent lock 中毒: {}", e))?;
+    if g.is_some() {
+        return Ok(());
+    }
+    let raw = if cmd.trim().is_empty() { "claude".to_string() } else { cmd.trim().to_string() };
+    // claude / codex / dsh 这些在 Windows 上是 .cmd 脚本，直接交给 CreateProcessW
+    // 会失败（实测报 Os { code: 183, AlreadyExists }）。统一让 cmd.exe 去解析。
+    let cmdline = {
+        let first = raw.split_whitespace().next().unwrap_or("").trim_matches('"').to_lowercase();
+        if first.ends_with(".exe") {
+            raw.clone()
+        } else {
+            format!("cmd.exe /c \"{}\"", raw.replace('"', ""))
+        }
+    };
+    klog(&format!("    [agent] 启动 = {}", cmdline));
+    let p = pty::spawn(&cmdline, TERM_COLS, TERM_ROWS)?;
+    let buf: std::sync::Arc<Mutex<Vec<(u64, String)>>> =
+        std::sync::Arc::new(Mutex::new(Vec::new()));
+    let seq: std::sync::Arc<Mutex<u64>> = std::sync::Arc::new(Mutex::new(0));
+    let raw: std::sync::Arc<Mutex<String>> = std::sync::Arc::new(Mutex::new(String::new()));
+    let mut reader = p.reader;
+    let b = buf.clone();
+    let s = seq.clone();
+    let rawbuf = raw.clone();
+    let my_gen = vt_gen_bump("agent");
+    thread::spawn(move || {
+        let mut tmp = [0u8; 4096];
+        loop {
+            match reader.read(&mut tmp) {
+                Ok(0) => {
+                    klog("    [agent] 读取结束: EOF");
+                    break;
+                }
+                Ok(n) => {
+                    let chunk = String::from_utf8_lossy(&tmp[..n]).to_string();
+                    push_raw(&rawbuf, &chunk);
+                    if let Some(snap) = vt_feed("agent", my_gen, &chunk) {
+                        push_chunk(&b, &s, snap);
+                    }
+                }
+                Err(e) => {
+                    klog(&format!("    [agent] 读取错误: {}", e));
+                    break;
+                }
+            }
+        }
+    });
+    *g = Some(TermSession { writer: Box::new(p.writer), buf, seq, raw });
+    if let Ok(mut c) = AGENT_CMD.lock() {
+        *c = Some(cmdline);
+    }
+    klog(&format!("    [agent] ConPTY 会话已建立 (pid {})", p.pid));
+    Ok(())
+}
+
+fn agent_newest() -> (u64, String) {
+    if let Ok(g) = ATERM.lock() {
+        if let Some(s) = g.as_ref() {
+            if let Ok(bb) = s.buf.lock() {
+                if let Some((q, t)) = bb.last() {
+                    return (*q, t.clone());
+                }
+            }
+        }
+    }
+    (0, String::new())
+}
+
+fn agent_input(text: &str) -> Result<(), String> {
+    let mut g = ATERM.lock().map_err(|e| format!("agent lock 中毒: {}", e))?;
+    let s = g.as_mut().ok_or_else(|| String::from("没有智能体会话"))?;
+    s.writer.write_all(text.as_bytes()).map_err(|e| format!("写入失败: {}", e))?;
+    s.writer.flush().map_err(|e| format!("flush 失败: {}", e))?;
+    Ok(())
 }
 
 static LAST_RESTART: Mutex<u64> = Mutex::new(0);
@@ -3690,6 +4290,36 @@ fn term_drain(since: u64) -> (u64, String) {
     (since, String::new())
 }
 
+/// 终端网格尺寸：和 ensure_term2 里 pty::spawn 用的必须一致，
+/// 否则客户端的 /screen 会按错的尺寸排版。
+const TERM_COLS: i16 = 120;
+const TERM_ROWS: i16 = 40;
+
+/// 取最新一帧整屏快照（给客户端首次进页面用，/events 只管增量）
+fn term_newest() -> (u64, String) {
+    if let Ok(g) = TERM.lock() {
+        if let Some(s) = g.as_ref() {
+            if let Ok(bb) = s.buf.lock() {
+                if let Some((q, t)) = bb.last() {
+                    return (*q, t.clone());
+                }
+            }
+        }
+    }
+    (0, String::new())
+}
+
+/// 把按键原样写进 ConPTY。ConPTY 的输入管道就是这台「真终端」的键盘，
+/// 回车要用 \r（不是 \n），方向键要 \x1b[A —— 客户端给什么就写什么。
+fn term_input(text: &str) -> Result<(), String> {
+    ensure_term()?;
+    let mut g = TERM.lock().map_err(|e| format!("term lock 中毒: {}", e))?;
+    let s = g.as_mut().ok_or_else(|| String::from("没有终端会话"))?;
+    s.writer.write_all(text.as_bytes()).map_err(|e| format!("写入失败: {}", e))?;
+    s.writer.flush().map_err(|e| format!("flush 失败: {}", e))?;
+    Ok(())
+}
+
 // ---------------- ConPTY：给子进程一个真终端 ----------------
 #[cfg(windows)]
 mod pty {
@@ -3752,6 +4382,9 @@ mod pty {
         fn InitializeProcThreadAttributeList(l: *mut core::ffi::c_void, c: u32, f: u32, size: *mut usize) -> i32;
         fn UpdateProcThreadAttribute(l: *mut core::ffi::c_void, f: u32, attr: usize, v: *mut core::ffi::c_void, sz: usize, p: *mut core::ffi::c_void, r: *mut usize) -> i32;
         fn CreateProcessW(app: *const u16, cmd: *mut u16, pa: *mut core::ffi::c_void, ta: *mut core::ffi::c_void, inh: i32, fl: u32, env: *mut core::ffi::c_void, cwd: *const u16, si: *mut StartupInfoW, pi: *mut ProcessInformation) -> i32;
+        fn WaitForSingleObject(h: Handle, ms: u32) -> u32;
+        fn GetExitCodeProcess(h: Handle, code: *mut u32) -> i32;
+        fn ResizePseudoConsole(hpc: Handle, size: u32) -> i32;
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -3798,11 +4431,33 @@ mod pty {
             let mut si: StartupInfoExW = std::mem::zeroed();
             si.si.cb = std::mem::size_of::<StartupInfoExW>() as u32;
             si.attr = list;
+            // 关键：告诉系统「这次不要继承我的标准句柄」。
+            // 本进程自己的 stdout 往往被重定向到文件/管道（服务化运行时必然如此），
+            // 不显式给 INVALID_HANDLE_VALUE 的话，cmd/bash 会去用那些继承来的句柄，
+            // 于是跳过伪终端绑定 → 起得来、零输出、立刻退出。
+            // STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW
+            // 多出来的那个 SHOWWINDOW 位 + wShowWindow=SW_HIDE，是给
+            // 「Win11 把 conhost 交给 Windows Terminal」擦屁股的：不加的话
+            // 起会话会弹出一个可见的终端窗口抢焦点。
+            si.si.dwFlags = 0x0000_0100 | 0x0000_0001;
+            si.si.wShowWindow = 0; // SW_HIDE
+            let invalid: Handle = usize::MAX as Handle;
+            si.si.hStdInput = invalid;
+            si.si.hStdOutput = invalid;
+            si.si.hStdError = invalid;
             let mut pi: ProcessInformation = std::mem::zeroed();
 
             let mut cmd = wide(cmdline);
+            let inh: i32 = if std::env::var("KC_PTY_INH").map(|v| v == "1").unwrap_or(false) { 1 } else { 0 };
+            let close_mode = std::env::var("KC_PTY_CLOSE").unwrap_or_else(|_| String::from("post"));
+            let close_pre = close_mode == "pre";
+            let close_post = close_mode != "keep" && !close_pre;
+            if close_pre {
+                CloseHandle(in_r);
+                CloseHandle(out_w);
+            }
             let ok = CreateProcessW(
-                ptr::null(), cmd.as_mut_ptr(), ptr::null_mut(), ptr::null_mut(), 0,
+                ptr::null(), cmd.as_mut_ptr(), ptr::null_mut(), ptr::null_mut(), inh,
                 0x0008_0000,
                 ptr::null_mut(), ptr::null(), &mut si.si, &mut pi,
             );
@@ -3811,10 +4466,29 @@ mod pty {
                 return Err(format!("CreateProcessW 失败: {:?}", std::io::Error::last_os_error()));
             }
 
+            // 诊断：伪终端句柄是否还有效（有效则 Resize 返回 0）
+            let rs = ResizePseudoConsole(pc, size);
+            klog(&format!("    [pty] Resize hr={} pc={:?}", rs, pc));
+
+            // 诊断：盯住子进程，死了就把退出码写进日志。
+            // 0xC0000142 = STATUS_DLL_INIT_FAILED，通常是子进程拿不到可用的控制台。
+            {
+                let hp = pi.hProcess as usize;
+                std::thread::spawn(move || {
+                    let h = hp as Handle;
+                    let w = WaitForSingleObject(h, 30000);
+                    let mut code: u32 = 0;
+                    GetExitCodeProcess(h, &mut code);
+                    klog(&format!("    [pty] 子进程退出 wait={} code=0x{:08X}", w, code));
+                });
+            }
+
             // 这两端已经交给伪终端，主进程必须关掉自己的副本。
             // 不关的话，子进程 fork 出的孙进程会继承到错误句柄（Bad file descriptor）。
-            CloseHandle(in_r);
-            CloseHandle(out_w);
+            if close_post {
+                CloseHandle(in_r);
+                CloseHandle(out_w);
+            }
 
             Ok(ConPty {
                 reader: std::fs::File::from_raw_handle(out_r as _),
@@ -4147,25 +4821,50 @@ mod vt {
     }
 }
 
-static SCREEN: Mutex<Option<vt::Screen>> = Mutex::new(None);
-static SCREEN_GEN: Mutex<u64> = Mutex::new(0);
+// 屏幕按会话分开：终端一块、智能体一块。
+// 以前整个进程只有一块屏（SCREEN），agent 一旦在 PTY 里跑起来就会把
+// 终端画面顶掉；分片之后两边各认各的画面。
+static SCREENS: std::sync::OnceLock<Mutex<std::collections::HashMap<String, vt::Screen>>> =
+    std::sync::OnceLock::new();
+static SCREEN_GENS: std::sync::OnceLock<Mutex<std::collections::HashMap<String, u64>>> =
+    std::sync::OnceLock::new();
 
-fn vt_feed(gen: u64, text: &str) -> Option<String> {
-    if let Ok(cur) = SCREEN_GEN.lock() {
-        if *cur != gen {
-            return None;  // 这是旧会话的残留线程，丢弃
-        }
+fn screens() -> &'static Mutex<std::collections::HashMap<String, vt::Screen>> {
+    SCREENS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+fn screen_gens() -> &'static Mutex<std::collections::HashMap<String, u64>> {
+    SCREEN_GENS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// 给某个会话换代：旧线程即使还活着，也不会再往这块屏上画
+fn vt_gen_bump(key: &str) -> u64 {
+    let mut g = screen_gens().lock().unwrap_or_else(|e| e.into_inner());
+    let e = g.entry(key.to_string()).or_insert(0);
+    *e += 1;
+    *e
+}
+
+fn vt_gen_get(key: &str) -> u64 {
+    let g = screen_gens().lock().unwrap_or_else(|e| e.into_inner());
+    *g.get(key).unwrap_or(&0)
+}
+
+fn vt_clear(key: &str) {
+    if let Ok(mut m) = screens().lock() {
+        m.remove(key);
     }
-    if let Ok(mut g) = SCREEN.lock() {
-        if g.is_none() {
-            *g = Some(vt::Screen::new(120, 40));
-        }
-        if let Some(s) = g.as_mut() {
-            s.feed(text);
-            return s.take_if_dirty();
-        }
+}
+
+fn vt_feed(key: &str, gen: u64, text: &str) -> Option<String> {
+    if vt_gen_get(key) != gen {
+        return None; // 这是旧会话的残留线程，丢弃
     }
-    None
+    let mut m = screens().lock().unwrap_or_else(|e| e.into_inner());
+    let s = m
+        .entry(key.to_string())
+        .or_insert_with(|| vt::Screen::new(TERM_COLS as usize, TERM_ROWS as usize));
+    s.feed(text);
+    s.take_if_dirty()
 }
 
 

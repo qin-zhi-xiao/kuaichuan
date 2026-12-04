@@ -3,34 +3,19 @@
     <view class="title-lg" style="text-align:center">选择终端环境</view>
     <view class="sub" style="text-align:center;margin-top:12rpx">
       <text class="dot {{online ? 'dot-on' : 'dot-off'}}"></text>{{online ? connectedName : '未连接'}}
+      <text wx:if="{{detected}}" style="margin-left:12rpx;color:#6f8fa3">· 已检测本机</text>
     </view>
 
     <view class="shell-list">
-      <view class="shell-item {{shell === 'gitbash' ? 'shell-on' : ''}}" data-shell="gitbash" bindtap="pick">
-        <view class="shell-icon gitbash-icon">$_</view>
+      <view wx:for="{{shells}}" wx:key="id"
+            class="shell-item {{shell === item.id ? 'shell-on' : ''}} {{item.ok ? '' : 'shell-off'}}"
+            data-shell="{{item.id}}" bindtap="pick">
+        <view class="shell-icon {{item.id === 'gitbash' ? 'gitbash-icon' : (item.id === 'cmd' ? 'cmd-icon' : 'ps-icon')}}">{{item.id === 'gitbash' ? '$_' : (item.id === 'cmd' ? '>_' : 'PS')}}</view>
         <view class="shell-text">
-          <view class="shell-name">Git Bash</view>
-          <view class="shell-desc">MINGW64 · 支持 git、node、npm</view>
+          <view class="shell-name">{{item.label}}<text wx:if="{{item.known && !item.ok}}" class="shell-badge">未安装</text></view>
+          <view class="shell-desc">{{item.desc}}</view>
         </view>
-        <text class="shell-check" wx:if="{{shell === 'gitbash'}}">✓</text>
-      </view>
-
-      <view class="shell-item {{shell === 'cmd' ? 'shell-on' : ''}}" data-shell="cmd" bindtap="pick">
-        <view class="shell-icon cmd-icon">&gt;_</view>
-        <view class="shell-text">
-          <view class="shell-name">CMD</view>
-          <view class="shell-desc">Windows 命令提示符</view>
-        </view>
-        <text class="shell-check" wx:if="{{shell === 'cmd'}}">✓</text>
-      </view>
-
-      <view class="shell-item {{shell === 'powershell' ? 'shell-on' : ''}}" data-shell="powershell" bindtap="pick">
-        <view class="shell-icon ps-icon">PS</view>
-        <view class="shell-text">
-          <view class="shell-name">PowerShell</view>
-          <view class="shell-desc">对象管道 · 管理脚本</view>
-        </view>
-        <text class="shell-check" wx:if="{{shell === 'powershell'}}">✓</text>
+        <text class="shell-check" wx:if="{{shell === item.id}}">✓</text>
       </view>
     </view>
 

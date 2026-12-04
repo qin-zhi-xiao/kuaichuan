@@ -18,8 +18,93 @@ function setDeviceCode(c) { wx.setStorageSync(KEYS.deviceCode, c || ''); }
 
 var FN = 'kuaichuan-fn';
 
-// 统一走云函数（中继），不直接碰数据库
+// 云托管服务名。填了就走 wx.cloud.callContainer（云托管容器），留空则仍走云函数。
+// 容器地址在云托管控制台 → 服务 → 默认域名；服务名要和部署时的服务名一致。
+var CONTAINER = '';
+// 与 app.js 的 ENV_ID 保持一致（这里不 require app.js，避免 App() 重复执行）
+var ENV_ID = 'eval-lifecycle-d7gf433u22f6c2405';
+
+// ---- 云端中继直连（云托管容器公网域名）----
+// 教育版 appid 绑不到那个腾讯云环境，callContainer 走不通；这里用普通 HTTPS 直连，
+// 鉴权靠「配对码认领」换来的会话令牌，完全不依赖登录态和云函数。
+var CLOUD_BASE = 'https://relay-356645-10-1544826374.sh.run.tcloudbase.com';
+var K_CLOUD = 'kc_cloud_token';
+
+function cloudToken() {
+  try { return wx.getStorageSync(K_CLOUD) || ''; } catch (e) { return ''; }
+}
+function setCloudToken(t) {
+  try { wx.setStorageSync(K_CLOUD, t || ''); } catch (e) {}
+}
+
+function cloudHttp(action, payload) {
+  var data = { action: action };
+  for (var k in (payload || {})) data[k] = payload[k];
+  var header = { 'Content-Type': 'application/json' };
+  var t = cloudToken();
+  if (t) header['x-kc-token'] = t;
+  return new Promise(function (resolve, reject) {
+    wx.request({
+      url: CLOUD_BASE + '/',
+      method: 'POST',
+      header: header,
+      data: data,
+      timeout: 30000,
+      success: function (res) {
+        var r = (res && res.data) || {};
+        if (r && r.ok) return resolve(r);
+        var e = new Error((r && r.error) || ('云端返回失败 ' + ((res && res.statusCode) || '')));
+        e.code = (r && r.error) || '';
+        reject(e);
+      },
+      fail: function (e) { reject(new Error((e && e.errMsg) || '请求云端失败')); }
+    });
+  });
+}
+
+// 配对码认领：成功后把会话令牌存下来，后续所有云端调用自动带上
+function cloudClaim(code, confirmCode) {
+  var c = String(code || '').trim();
+  if (!c) return Promise.reject(new Error('先填电脑上显示的配对码'));
+  return cloudHttp('claim', { code: c, confirmCode: confirmCode || '' }).then(function (r) {
+    if (r && r.token) setCloudToken(r.token);
+    return r;
+  });
+}
+
+function cloudForget() { setCloudToken(''); }
+
+// 云托管直连（不经过云函数，也没有 3 秒超时和按次计费）
+function callContainer(action, payload) {
+  if (!wx.cloud || !wx.cloud.callContainer) {
+    return Promise.reject(new Error('当前基础库不支持 wx.cloud.callContainer'));
+  }
+  var data = { action: action };
+  for (var k in (payload || {})) data[k] = payload[k];
+  return new Promise(function (resolve, reject) {
+    wx.cloud.callContainer({
+      config: { env: ENV_ID },
+      path: '/',
+      method: 'POST',
+      header: { 'X-WX-SERVICE': CONTAINER, 'Content-Type': 'application/json' },
+      data: data,
+      success: function (res) {
+        var r = (res && res.data) || {};
+        if (r.ok) return resolve(r);
+        var e = new Error(r.error || '云托管返回失败');
+        e.code = r.error || '';
+        reject(e);
+      },
+      fail: function (e) { reject(new Error((e && e.errMsg) || 'callContainer 失败')); }
+    });
+  });
+}
+
+// 统一走云端中继，不直接碰数据库
 function call(action, payload) {
+  if (CONTAINER) return callContainer(action, payload);
+  // 有云端会话令牌就走中继直连（不经过云函数，也不需要登录态）
+  if (CLOUD_BASE && cloudToken()) return cloudHttp(action, payload);
   if (!wx.cloud || !wx.cloud.callFunction) {
     return Promise.reject(new Error('当前环境没有 wx.cloud.callFunction'));
   }
@@ -247,7 +332,12 @@ function termRead(from) {
   return call('term_read', { from: from || 0 });
 }
 function termSetShell(shell) {
-  return call('term_shell_set', { deviceCode: getDeviceCode(), shell: shell });
+  // 局域网优先：exe 的 POST /shell 会记下选择并丢弃当前会话，下次取屏自动用新 shell
+  var net = require('./net.js');
+  return net.pick().then(function (mode) {
+    if (mode === 'lan') return net.lanRequest('/shell', 'POST', { shell: shell });
+    return call('term_shell_set', { deviceCode: getDeviceCode(), shell: shell });
+  });
 }
 function termGetShell() {
   return call('term_shell_get', { deviceCode: getDeviceCode() });
@@ -327,6 +417,10 @@ function cloudProbe() {
 }
 
 module.exports = {
+  cloudClaim: cloudClaim,
+  cloudHttp: cloudHttp,
+  cloudToken: cloudToken,
+  cloudForget: cloudForget,
   termSend: termSend,
   termRead: termRead,
   termSetShell: termSetShell,

@@ -1,111 +1,324 @@
+var net = require('../../utils/net.js');
 var relay = require('../../utils/relay.js');
 
-// 命令台：一条命令 -> 一次执行 -> 输出追加。
-// 走 relay.run（commands 集合），不再依赖 ConPTY 的整屏快照。
+// 真终端：直连电脑端 exe 的 ConPTY。
+//   /screen  → 首屏快照（整屏 + 光标）
+//   /events  → SSE 长连接，每帧一个整屏快照（带 seq 续传）
+//   /input   → 按键原样写进伪终端（回车是 \r，方向键是 \x1b[A）
 //
-// 多开：每个标签带一个 sid，电脑端按 sid 各起一条独立 shell
-// （各自的 cwd / export）。本地的输出记录也按 sid 分开存，
-// 切回某个标签还能看到它之前跑过什么。
-var MAX = 400;
+// 断线不用重建会话：重连时带上 since=最后的 seq，
+// 电脑端会从环形缓冲里把这几帧补给你（最多 800 帧）。
+var RECONNECT_MS = 700;
+var RENDER_MS = 80; // 输出猛的时候别每帧都 setData
 
-function logKey(sid) { return 'kc_tlog_' + sid; }
+// ---------------- UTF-8 ----------------
+// SSE 是字节流，一个汉字可能被切在两次回调的边界上，
+// 所以未解码完的尾巴要留到下一块拼起来。
+function utf8Decode(u8, carry) {
+  var bytes = u8;
+  if (carry && carry.length) {
+    var merged = new Uint8Array(carry.length + bytes.length);
+    merged.set(carry, 0);
+    merged.set(bytes, carry.length);
+    bytes = merged;
+  }
+  var out = '';
+  var i = 0;
+  var n = bytes.length;
+  while (i < n) {
+    var b = bytes[i];
+    if (b < 0x80) { out += String.fromCharCode(b); i++; continue; }
+    var need, cp;
+    if ((b & 0xe0) === 0xc0) { need = 1; cp = b & 0x1f; }
+    else if ((b & 0xf0) === 0xe0) { need = 2; cp = b & 0x0f; }
+    else if ((b & 0xf8) === 0xf0) { need = 3; cp = b & 0x07; }
+    else { i++; continue; } // 非法起始字节，丢掉
+    if (i + need >= n) break; // 不完整，留到下一块
+    var ok = true;
+    for (var k = 1; k <= need; k++) {
+      var c = bytes[i + k];
+      if ((c & 0xc0) !== 0x80) { ok = false; break; }
+      cp = (cp << 6) | (c & 0x3f);
+    }
+    if (!ok) { i++; continue; }
+    i += need + 1;
+    if (cp > 0xffff) {
+      cp -= 0x10000;
+      out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+    } else {
+      out += String.fromCharCode(cp);
+    }
+  }
+  return { text: out, rest: bytes.slice(i) };
+}
+
+// 电脑端送来的整屏文本首行是光标位置：#C<行>;<列>
+function splitCursor(screen) {
+  if (screen && screen.indexOf('#C') === 0) {
+    var nl = screen.indexOf('\n');
+    if (nl > 0) {
+      var head = screen.slice(2, nl);
+      if (/^\d+;\d+$/.test(head)) return { cursor: head, body: screen.slice(nl + 1) };
+    }
+  }
+  return { cursor: '', body: screen || '' };
+}
 
 Page({
   data: {
-    log: [],
-    input: '',
-    busy: false,
-    anchor: '',
-    shell: '',
     sid: 'main',
-    confirmCode: ''
+    screen: '',
+    cursor: '',
+    conn: 'idle', // idle | connecting | live | down
+    input: '',
+    note: '',
+    scrollTop: 0
   },
 
   onLoad: function (options) {
+    this.setData({ sid: (options && options.sid) || 'main' });
+    this.rx = '';        // 已解码但还没切完的文本
+    this.tail = null;    // 半个 UTF-8 字符
+    this.lastSeq = 0;
+    this.task = null;
+    this.timer = null;
+    this.alive = true;
+    this.connect();
+  },
+
+  onUnload: function () {
+    this.alive = false;
+    this.closeStream();
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+  },
+
+  // ---------------- 连接 ----------------
+  connect: function () {
     var self = this;
-    var sid = (options && options.sid) || 'main';
-    var saved = [];
-    try { saved = wx.getStorageSync(logKey(sid)) || []; } catch (e) { saved = []; }
-    this.setData({ sid: sid, log: saved, anchor: 'end' });
-    try { this.data.confirmCode = wx.getStorageSync('kc_confirm_code') || ''; } catch (e) {}
+    var base = net.lanBase();
+    if (!base) {
+      // 没有局域网地址，但有云端令牌 → 走云端中继（轮询 term_read，比 SSE 钝但能用）
+      if (relay.cloudToken && relay.cloudToken()) { this.cloudMode = true; this.connectCloud(); return; }
+      this.setData({ conn: 'down', note: '先在首页添加设备（局域网直连或云端）' });
+      return;
+    }
+    this.base = base;
+    this.setData({ conn: 'connecting', note: '' });
 
-    relay.termGetShell().then(function (r) {
-      self.setData({ shell: (r && r.shell) || '' });
-    }).catch(function () {});
+    net.lanRequest('/screen', 'GET').then(function (d) {
+      if (!self.alive) return;
+      self.lastSeq = (d && d.seq) || 0;
+      self.paint(screen0(d));
+      self.setData({ conn: 'live' });
+      self.openStream(self.lastSeq);
+    }).catch(function (e) {
+      if (!self.alive) return;
+      self.setData({ conn: 'down', note: '连不上电脑：' + ((e && e.message) || e) });
+    });
+  },
 
-    if (!saved.length) {
-      this.append({ kind: 'sys', text: '新会话 ' + sid + '，输入命令后按发送。' });
+  // ---------------- 云端终端（中继轮询） ----------------
+  connectCloud: function () {
+    var self = this;
+    this.cloudBuf = '';
+    this.cloudSeq = 0;
+    this.setData({ conn: 'connecting', note: '云端中继' });
+    var tick = function () {
+      if (!self.alive || !self.cloudMode) return;
+      relay.call('term_read', { deviceCode: relay.getDeviceCode(), from: self.cloudSeq }).then(function (r) {
+        if (!self.alive) return;
+        var txt = (r && r.text) || '';
+        if (txt) {
+          self.cloudSeq = (r && r.seq) || self.cloudSeq;
+          self.paintCloud(txt);
+        }
+        self.setData({ conn: 'live', note: '' });
+        self.timer = setTimeout(tick, 300);
+      }).catch(function (e) {
+        if (!self.alive) return;
+        self.setData({ conn: 'down', note: '云端读不到：' + ((e && e.message) || e) });
+        self.timer = setTimeout(tick, 1500);
+      });
+    };
+    tick();
+  },
+
+  // 云端只有文本流，没有整屏快照：留最后 8000 字当滚动缓冲
+  paintCloud: function (txt) {
+    this.cloudBuf = String(this.cloudBuf + txt).slice(-8000);
+    this.paint(this.cloudBuf);
+  },
+
+  reconnect: function () {
+    this.closeStream();
+    this.connect();
+  },
+
+  closeStream: function () {
+    if (this.task) {
+      try { if (typeof this.task.abort === 'function') this.task.abort(); } catch (e) {}
+      this.task = null;
     }
   },
 
-  onUnload: function () { this.saveLog(); },
+  openStream: function (since) {
+    var self = this;
+    var url = this.base + '/events?since=' + (since || 0);
+    var task = null;
+    try {
+      task = wx.request({
+        url: url,
+        method: 'GET',
+        enableChunked: true,
+        timeout: 600000,
+        header: { 'X-KC-Token': net.getLanToken() },
+        complete: function () {
+          if (!self.alive) return;
+          self.task = null;
+          self.setData({ conn: 'down', note: '连接断了，正在重连…' });
+          self.scheduleReconnect();
+        }
+      });
+    } catch (e) {
+      this.setData({ conn: 'down', note: '建立长连接失败：' + ((e && e.message) || e) });
+      this.scheduleReconnect();
+      return;
+    }
 
-  saveLog: function () {
-    try { wx.setStorageSync(logKey(this.data.sid), this.data.log); } catch (e) {}
+    if (!task || typeof task.onChunkReceived !== 'function') {
+      // 基础库太老：退化成轮询 /screen（手感差，但画面是对的）
+      this.setData({ conn: 'live', note: '基础库不支持流式，已切轮询模式' });
+      this.pollLoop();
+      return;
+    }
+
+    this.task = task;
+    task.onChunkReceived(function (res) { self.onChunk(res && res.data); });
+    this.setData({ conn: 'live', note: '' });
   },
 
-  append: function (e) {
-    e.k = e.k || ('k' + Date.now() + Math.floor(Math.random() * 10000));
-    var log = this.data.log.concat([e]);
-    if (log.length > MAX) log = log.slice(log.length - MAX);
-    this.setData({ log: log, anchor: 'end' });
-    this.saveLog();
+  scheduleReconnect: function () {
+    var self = this;
+    if (!this.alive) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(function () {
+      self.timer = null;
+      if (!self.alive) return;
+      self.openStream(self.lastSeq);
+    }, RECONNECT_MS);
   },
 
+  // 老基础库的兜底：每 300ms 拉一次快照
+  pollLoop: function () {
+    var self = this;
+    if (!this.alive) return;
+    net.lanRequest('/screen', 'GET').then(function (d) {
+      if (!self.alive) return;
+      if (d && d.seq && d.seq !== self.lastSeq) {
+        self.lastSeq = d.seq;
+        self.paint(screen0(d));
+      }
+      self.timer = setTimeout(function () { self.pollLoop(); }, 300);
+    }).catch(function () {
+      if (!self.alive) return;
+      self.setData({ conn: 'down', note: '轮询失败，重试中…' });
+      self.timer = setTimeout(function () { self.pollLoop(); }, 1000);
+    });
+  },
+
+  // ---------------- 收帧 ----------------
+  onChunk: function (data) {
+    if (!this.alive || !data) return;
+    var u8 = data instanceof Uint8Array ? data : new Uint8Array(data);
+    var dec = utf8Decode(u8, this.tail);
+    this.tail = dec.rest;
+    this.rx += dec.text;
+
+    var idx;
+    while ((idx = this.rx.indexOf('\n\n')) >= 0) {
+      var block = this.rx.slice(0, idx);
+      this.rx = this.rx.slice(idx + 2);
+      this.onEvent(block);
+    }
+  },
+
+  onEvent: function (block) {
+    var lines = block.split('\n');
+    var id = 0;
+    var payload = '';
+    for (var i = 0; i < lines.length; i++) {
+      var ln = lines[i];
+      if (ln.indexOf('id: ') === 0) id = parseInt(ln.slice(4), 10) || 0;
+      else if (ln.indexOf('data: ') === 0) payload += ln.slice(6);
+      // 以 ':' 开头的是心跳注释，直接忽略
+    }
+    if (!payload) return;
+    var obj = null;
+    try { obj = JSON.parse(payload); } catch (e) { return; }
+    if (!obj) return;
+    if (id) this.lastSeq = id;
+    else if (obj.seq) this.lastSeq = obj.seq;
+    if (typeof obj.screen === 'string') this.paint(obj.screen);
+  },
+
+  // 攒到下一帧再画，输出猛的时候省一半 setData
+  paint: function (screen) {
+    var self = this;
+    var sp = splitCursor(screen);
+    this.pending = { screen: sp.body.replace(/\s+$/, ''), cursor: sp.cursor };
+    if (this.rtimer) return;
+    this.rtimer = setTimeout(function () {
+      self.rtimer = null;
+      if (!self.alive || !self.pending) return;
+      var next = self.pending;
+      // 每次给个更大的 scroll-top，跟着输出滚到底（同一个值不会触发滚动）
+      self.tick = (self.tick || 0) + 1;
+      next.scrollTop = next.screen ? 900000 + self.tick : 0;
+      self.setData(next);
+    }, RENDER_MS);
+  },
+
+  // ---------------- 输入 ----------------
   onInput: function (e) { this.setData({ input: e.detail.value }); },
   onEnter: function () { this.send(); },
 
   send: function () {
     var self = this;
-    if (this.data.busy) return;
-    var cmd = String(this.data.input || '').trim();
-    if (!cmd) return;
-
-    this.setData({ input: '', busy: true });
-    this.append({ kind: 'cmd', text: cmd });
-
-    relay.run(cmd, this.data.confirmCode, this.data.sid).then(function (rec) {
-      self.setData({ busy: false });
-      var out = (rec && rec.stdout) || '';
-      var err = (rec && rec.stderr) || '';
-      var st = (rec && rec.status) || 'done';
-
-      if (out) self.append({ kind: 'out', text: out.replace(/\s+$/, '') });
-      if (err) self.append({ kind: 'err', text: err.replace(/\s+$/, '') });
-      if (!out && !err) self.append({ kind: 'sys', text: '（无输出）' });
-
-      if (st !== 'done') {
-        self.append({ kind: 'err', text: '[' + (relay.STATUS_TEXT[st] || st) + ']' });
-      } else if (typeof rec.exitCode === 'number' && rec.exitCode !== 0) {
-        self.append({ kind: 'err', text: 'exit ' + rec.exitCode });
-      }
-    }).catch(function (e) {
-      self.setData({ busy: false });
-      self.append({ kind: 'err', text: '失败：' + ((e && e.message) || e) });
+    var text = String(this.data.input || '');
+    this.setData({ input: '' });
+    this.write(text + '\r').catch(function (e) {
+      self.setData({ note: '发送失败：' + ((e && e.message) || e) });
     });
   },
 
-  onRetry: function () {
+  // Esc / Tab / Ctrl-C / 上下方向键
+  key: function (e) {
     var self = this;
-    var last = '';
-    for (var i = this.data.log.length - 1; i >= 0; i--) {
-      if (this.data.log[i].kind === 'cmd') { last = this.data.log[i].text; break; }
+    var map = {
+      esc: '\x1b',
+      tab: '\t',
+      ctrlc: '\x03',
+      up: '\x1b[A',
+      down: '\x1b[B',
+      left: '\x1b[D',
+      right: '\x1b[C'
+    };
+    var k = map[e.currentTarget.dataset.k];
+    if (!k) return;
+    this.write(k).catch(function (err) {
+      self.setData({ note: '发送失败：' + ((err && err.message) || err) });
+    });
+  },
+
+  write: function (text) {
+    if (this.cloudMode) {
+      return relay.call('term_send', { deviceCode: relay.getDeviceCode(), data: text });
     }
-    if (!last) return;
-    this.setData({ input: last }, function () { self.send(); });
-  },
-
-  // 清空当前会话的记录（不动电脑上的 shell）
-  onClear: function () {
-    var self = this;
-    wx.showModal({
-      title: '清空输出',
-      content: '只清掉这个窗口显示的内容，电脑上的会话还在。',
-      success: function (r) {
-        if (!r.confirm) return;
-        self.setData({ log: [] });
-        self.saveLog();
-      }
-    });
+    return net.lanRequest('/input', 'POST', { text: text });
   }
 });
+
+function screen0(d) {
+  if (d && typeof d.screen === 'string') return d.screen;
+  return '';
+}
