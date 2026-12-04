@@ -3470,6 +3470,8 @@ fn deepseek_key() -> Option<String> {
 }
 
 static RUN_ID: Mutex<u64> = Mutex::new(0);
+// 已经给哪一轮发过「收尾」事件，避免重复
+static ARESULT_PUSHED: Mutex<u64> = Mutex::new(0);
 
 /// 找智能体的可执行文件：优先用绝对路径。
 /// 我们的 exe 常被别的进程拉起来，PATH 里没有 %APPDATA%\npm 或 hermes\bin，
@@ -3623,6 +3625,29 @@ fn agent_run_start(text: &str, agent: &str) -> Result<(), String> {
     let mut child = c.spawn().map_err(|e| format!("起 claude 失败: {}", e))?;
     let out = child.stdout.take().ok_or("拿不到 stdout")?;
     let err = child.stderr.take().ok_or("拿不到 stderr")?;
+
+    // stderr 必须和 stdout 并行读：
+    // 以前是先读到 stdout EOF 再读 stderr，进程卡住不退出时 stderr 里的报错
+    // （例如 hermes 的 PermissionError）永远读不到，界面就只能干等。
+    thread::spawn(move || {
+        use std::io::BufRead;
+        let re = std::io::BufReader::new(err);
+        for line in re.lines().flatten() {
+            let t = line.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if t.contains("unrecognized_model")
+                || t.contains("doesn't recognize the model")
+                || t.contains("assumes a context window")
+            {
+                klog(&format!("    [agent-run] 忽略告警: {}", t));
+                continue;
+            }
+            agent_ev_push(&format!("{{\"type\":\"stderr\",\"text\":\"{}\"}}", esc(t)));
+        }
+        klog("    [agent-run] stderr 读完");
+    });
     let my_run = {
         let mut r = RUN_ID.lock().unwrap_or_else(|e| e.into_inner());
         *r += 1;
@@ -3631,6 +3656,41 @@ fn agent_run_start(text: &str, agent: &str) -> Result<(), String> {
     if let Ok(mut g) = ABUSY.lock() {
         *g = Some(child);
     }
+    if let Ok(mut r) = ARESULT_PUSHED.lock() {
+        *r = 0;
+    }
+
+    // 进程一退出就收尾：不等 stdout/stderr 读到 EOF，也别等 90 秒看门狗。
+    // （Hermes 这种会先吐一堆 traceback、然后卡住不退；以前 busy 一直是 true。）
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_millis(200));
+        let cur = *RUN_ID.lock().unwrap_or_else(|e| e.into_inner());
+        if cur != my_run {
+            return; // 已经是后面某一次运行了
+        }
+        let exited = match ABUSY.lock() {
+            Ok(mut g) => match g.as_mut() {
+                Some(ch) => matches!(ch.try_wait(), Ok(Some(_))),
+                None => false,
+            },
+            Err(_) => false,
+        };
+        if !exited {
+            continue;
+        }
+        if let Ok(mut g) = ABUSY.lock() {
+            let _ = g.take();
+        }
+        let already = *ARESULT_PUSHED.lock().unwrap_or_else(|e| e.into_inner()) == my_run;
+        if !already {
+            agent_ev_push("{\"type\":\"result\",\"subtype\":\"exit\"}");
+            if let Ok(mut r) = ARESULT_PUSHED.lock() {
+                *r = my_run;
+            }
+        }
+        klog("    [agent-run] 进程已退出，立即收尾");
+        return;
+    });
 
     // 看门狗：90 秒还没结果就杀掉，并把原因写成事件（Hermes 这种会一直挂着不返回）
     thread::spawn(move || {
@@ -3664,36 +3724,18 @@ fn agent_run_start(text: &str, agent: &str) -> Result<(), String> {
             if is_codex || is_hermes {
                 agent_ev_push(&format!("{{\"type\":\"text\",\"text\":\"{}\"}}", esc(t)));
             } else {
+                // claude 自己会吐一条 {"type":"result",…}，记下来，收尾线程就不重复发
+                if t.contains("\"type\":\"result\"") {
+                    if let Ok(mut r) = ARESULT_PUSHED.lock() {
+                        *r = my_run;
+                    }
+                }
                 agent_ev_push(t);
             }
         }
-        // 出错信息也当成一条事件，省得用户只看到「没反应」
-        // 但 claude 每次都会对自定义模型名吐一条无害告警（unrecognized_model / context window），
-        // 那条不往界面上丢，否则每个回答前面都挂一段红字。
-        let re = std::io::BufReader::new(err);
-        for line in re.lines().flatten() {
-            let t = line.trim();
-            if t.is_empty() {
-                continue;
-            }
-            if t.contains("unrecognized_model")
-                || t.contains("doesn't recognize the model")
-                || t.contains("assumes a context window")
-            {
-                klog(&format!("    [agent-run] 忽略告警: {}", t));
-                continue;
-            }
-            agent_ev_push(&format!("{{\"type\":\"stderr\",\"text\":\"{}\"}}", esc(t)));
-        }
-        if let Ok(mut g) = ABUSY.lock() {
-            if let Some(mut ch) = g.take() {
-                let _ = ch.wait();
-            }
-        }
-        if is_codex || is_hermes {
-            agent_ev_push("{\"type\":\"result\",\"subtype\":\"success\"}");
-        }
-        klog("    [agent-run] 结束");
+        // stderr 由上面那个独立线程并行读，这里只收 stdout
+        // 收尾交给「进程一退出就收尾」的线程，这里不再重复处理 busy
+        klog("    [agent-run] 输出流结束");
     });
     Ok(())
 }
