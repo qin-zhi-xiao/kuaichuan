@@ -3471,6 +3471,31 @@ fn deepseek_key() -> Option<String> {
 
 static RUN_ID: Mutex<u64> = Mutex::new(0);
 
+/// 找智能体的可执行文件：优先用绝对路径。
+/// 我们的 exe 常被别的进程拉起来，PATH 里没有 %APPDATA%\npm 或 hermes\bin，
+/// 直接 `cmd /c claude` 会报 program not found。
+fn agent_bin(hint: &str) -> String {
+    let home = std::env::var("USERPROFILE").unwrap_or_default();
+    let cands: Vec<String> = if hint.contains("hermes") {
+        vec![format!("{}\\AppData\\Local\\hermes\\bin\\hermes.exe", home)]
+    } else if hint.contains("codex") {
+        vec![format!("{}\\AppData\\Roaming\\npm\\codex.cmd", home)]
+    } else {
+        vec![format!("{}\\AppData\\Roaming\\npm\\claude.cmd", home)]
+    };
+    for c in cands {
+        if std::path::Path::new(&c).exists() {
+            return c;
+        }
+    }
+    if hint.contains("hermes") {
+        String::from("hermes")
+    } else if hint.contains("codex") {
+        String::from("codex")
+    } else {
+        String::from("claude")
+    }
+}
 fn agent_run_start(text: &str, agent: &str) -> Result<(), String> {
     if ABUSY.lock().map(|g| g.is_some()).unwrap_or(false) {
         return Err(String::from("上一条还在跑，等它结束再发"));
@@ -3501,10 +3526,11 @@ fn agent_run_start(text: &str, agent: &str) -> Result<(), String> {
     if low.contains("harness") || low == "dsh" {
         return Err(String::from("DeepSeek Harness 是交互式应用，暂不支持在这里对话"));
     }
+    let bin = agent_bin(&low);
     let mut args: Vec<String> = if is_hermes {
         vec![
             String::from("/c"),
-            String::from("hermes"),
+            bin.clone(),
             String::from("-m"),
             String::from("deepseek-chat"),
             String::from("--provider"),
@@ -3515,7 +3541,7 @@ fn agent_run_start(text: &str, agent: &str) -> Result<(), String> {
     } else if is_codex {
         vec![
             String::from("/c"),
-            String::from("codex"),
+            bin.clone(),
             String::from("exec"),
             String::from("--skip-git-repo-check"),
             prompt,
@@ -3523,7 +3549,7 @@ fn agent_run_start(text: &str, agent: &str) -> Result<(), String> {
     } else {
         vec![
             String::from("/c"),
-            String::from("claude"),
+            bin.clone(),
             String::from("-p"),
             prompt,
             String::from("--output-format"),
@@ -3642,10 +3668,19 @@ fn agent_run_start(text: &str, agent: &str) -> Result<(), String> {
             }
         }
         // 出错信息也当成一条事件，省得用户只看到「没反应」
+        // 但 claude 每次都会对自定义模型名吐一条无害告警（unrecognized_model / context window），
+        // 那条不往界面上丢，否则每个回答前面都挂一段红字。
         let re = std::io::BufReader::new(err);
         for line in re.lines().flatten() {
             let t = line.trim();
             if t.is_empty() {
+                continue;
+            }
+            if t.contains("unrecognized_model")
+                || t.contains("doesn't recognize the model")
+                || t.contains("assumes a context window")
+            {
+                klog(&format!("    [agent-run] 忽略告警: {}", t));
                 continue;
             }
             agent_ev_push(&format!("{{\"type\":\"stderr\",\"text\":\"{}\"}}", esc(t)));

@@ -496,7 +496,7 @@ Page({
       if (msgs[i].role === 'me') ctx.push('我：' + msgs[i].text);
       else if (msgs[i].role === 'ai' && msgs[i].text) ctx.push('你：' + msgs[i].text);
     }
-    var prompt = ctx.length ? ('前面的对话：' + "`n" + ctx.join('`n') + '`n`n现在回答这个：' + text) : text;
+    var prompt = ctx.length ? ('前面的对话：\n' + ctx.join('\n') + '\n\n现在回答这个：' + text) : text;
     this.setData({ ptyHint: '正在跑…' });
     net.lanRequest('/agent/run', 'POST', { text: prompt }).then(function (r) {
       if (!r || !r.ok) {
@@ -557,7 +557,14 @@ Page({
       return;
     }
     if (o.type === 'stderr' && o.text) {
-      this.pushAi('（stderr）' + o.text);
+      // claude 对自定义模型名每次都会吐一条无害告警，别让它占着气泡
+      var t = String(o.text);
+      if (t.indexOf('unrecognized_model') >= 0 ||
+          t.indexOf("doesn't recognize the model") >= 0 ||
+          t.indexOf('assumes a context window') >= 0) {
+        return;
+      }
+      this.pushAi('（诊断）' + t);
     }
   },
 
