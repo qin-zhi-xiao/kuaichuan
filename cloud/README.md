@@ -31,6 +31,35 @@
 > 已于 **2026-11-16 轮换并吊销**；线上两个函数当前均已配好上述变量（见文末整修记录）。
 > 本地 `dist/` `pc/` `releases/` 三处 `.cloudbase-apikey` 已同步为新 Key。
 
+## 线上实际形态（2026-12-05 核实，以此为准）
+
+relay **不是**云函数，而是跑在**腾讯云云托管（CloudBase Run）** 的容器服务：
+
+| 项 | 值 |
+|---|---|
+| 环境 | `functional-smelt-d7ez3dy225874ca`（上海，标准版，账号 UIN `100054491832` / APPID `1544826374`） |
+| 服务 | `relay`（容器服务，端口 80，1 核 2G，最小实例 0、最大 5，公网访问已开） |
+| 默认域名 | `https://relay-356645-10-1544826374.sh.run.tcloudbase.com` |
+| 存储 | `KC_STORE` 默认 `mem` —— 进程内存，容器重启后设备记录归零（需手机重新认领） |
+
+> 📌 控制台「云托管 → 服务管理」列表页有时会渲染成空白快速入门页，**别被它误导**。
+> 用 CLI 查最可靠：`tcb cloudrun list -e functional-smelt-d7ez3dy225874ca`。
+
+用 CLI 部署（源码 + 环境变量一次到位）：
+
+```bash
+tcb cloudrun deploy -e functional-smelt-d7ez3dy225874ca --service-name relay \
+  --source ./cloud/kuaichuan-relay --port 80 --min-num 0 --max-num 5 \
+  --open-access-types OA,PUBLIC,MINIAPP \
+  --env-params '{"KC_DEV_SECRET":"<64位随机>","KC_SESS_SECRET":"<64位随机>"}' \
+  --force --wait
+```
+
+> ⚠️ `--env-params` 是**整体覆盖**：只想加一个变量也必须把现有变量一并写进去，传 `{}` 等于清空。
+> 另外该命令会先弹一个「Enable gray deployment?」选项，非交互环境需 `printf '\n' |` 喂默认值（No）。
+
+线上两个密钥已配好（各 64 位十六进制随机串）。轮换后旧令牌会立即失效：电脑端删掉 `.device-token` 重启即自动重新登记，手机端重新用配对码认领一次。
+
 ## 网关鉴权
 
 电脑端 `gw_call()` 的每个请求都带 `Authorization: Bearer <API Key>`，

@@ -1,0 +1,7 @@
+{
+  "envId": "functional-smelt-d7ez3dy225874ca",
+  "$schema": "https://static.cloudbase.net/cli/cloudbaserc.schema.json",
+  "cloudrun": {
+    "name": "relay"
+  }
+}
