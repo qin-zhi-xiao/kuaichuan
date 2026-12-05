@@ -78,8 +78,41 @@ async function db(method, path, body) {
   try { return JSON.parse(t); } catch (e) { return {}; }
 }
 
+// 本次请求指向哪台设备：显式 deviceCode 优先；老版小程序不传时，
+// 从会话令牌解出的 uid（pair:<配对码>）里回推，免得老客户端直接失效。
+function deviceCodeOf(req) {
+  const c = String(req.deviceCode || '').trim();
+  if (c) return c;
+  const uid = String(req.uid || '');
+  if (uid.indexOf('pair:') === 0) return uid.slice(5);
+  return '';
+}
+
+// 设备归属校验：手机端（会话令牌 → uid = pair:<配对码>）只能操作自己认领的那台电脑。
+// 电脑端（设备令牌）在网关层已被锁死成自己的 deviceCode，这里直接放行。
+async function requireOwner(req, code) {
+  if (req.isDevice) {
+    const dc0 = String(code || '').trim();
+    if (dc0 && dc0 !== String(req.deviceCode || '')) return 'device mismatch';
+    return '';
+  }
+  if (req.isAdmin && !req.uid) return '';
+  const uid = String(req.uid || '');
+  if (!uid) return '需要登录身份：匿名不能操作设备';
+  const dc = String(code || '').trim() || deviceCodeOf(req);
+  if (!dc) return '缺 deviceCode';
+  const q = encodeURIComponent(JSON.stringify({ deviceCode: dc }));
+  const f = await db('GET', '/collections/' + DEV + '/documents?query=' + q + '&limit=1');
+  const d = (f.list || [])[0];
+  if (!d) return '这台电脑还没连上云端';
+  if (!d.owner) return '这台电脑还没被认领，请先在手机端输入配对码';
+  if (String(d.owner) !== uid) return '这台电脑不属于当前身份';
+  return '';
+}
+
 async function handle(req) {
   const a = req.action || 'poll';
+
   // 设备侧入场券：电脑端拿「配对码 + 本机口令」换设备令牌。
   // 这是唯一不需要凭据的接口，它自己就是凭据的来源。
   if (a === 'device_auth') {
@@ -123,8 +156,10 @@ async function handle(req) {
       });
       return { ok: true, owner: owner0, token: mintSess(owner0), created: true };
     }
+    // 已归属的设备：老客户端会省略 confirmCode，这里保持原有行为（码本身就是凭据）；
+    // 还没归属时必须对上电脑窗口上那个 6 位确认码，否则等于「知道配对码就能抢先占机」。
     if (d.owner) return { ok: true, owner: d.owner, token: mintSess(d.owner), already: true };
-    if (d.confirmCode && cc && String(d.confirmCode) !== cc) return { ok: false, error: 'wrong confirmCode' };
+    if (d.confirmCode && String(d.confirmCode) !== cc) return { ok: false, error: 'confirmCode 不对（看电脑窗口上那个 6 位）' };
     const owner = 'pair:' + code;
     await db('PATCH', '/collections/' + DEV + '/documents', { query: { _id: d._id }, data: { $set: { owner: owner } } });
     return { ok: true, owner: owner, token: mintSess(owner) };
@@ -134,6 +169,8 @@ async function handle(req) {
     return { ok: true, svc: 'kuaichuan-relay', sdk: 'fetch', env: ENV, dbOk: !p.code };
   }
   if (a === 'send') {
+    const bad = await requireOwner(req, req.deviceCode);
+    if (bad) return { ok: false, error: bad };
     const doc = { deviceCode: req.deviceCode || '', kind: req.kind || 'shell', payload: req.payload || '',
       status: 'pending', createdAt: Date.now(), stdout: '', stderr: '', exitCode: null };
     const r = await db('POST', '/collections/' + CMD + '/documents', { data: [doc] });
@@ -142,11 +179,17 @@ async function handle(req) {
   if (a === 'get') {
     if (!req.id) return { ok: false, error: 'missing id' };
     const r = await db('GET', '/collections/' + CMD + '/documents/' + encodeURIComponent(req.id));
+    const bad = await requireOwner(req, (r && r.deviceCode) || '');
+    if (bad) return { ok: false, error: bad };
     return { ok: true, doc: r || {} };
   }
   if (a === 'poll') {
     const limit = Math.min(Number(req.limit) || 5, 20);
-    const q = encodeURIComponent('{"status":"pending"}');
+    // 必须声明是哪台设备：待执行队列默认是全局的，不按设备过滤等于把所有人的命令
+    // 都发给第一个来取的人（远程命令执行）。没带 deviceCode 一律不给。
+    const pcode = String(req.deviceCode || '').trim();
+    if (!pcode) return { ok: true, list: [] };
+    const q = encodeURIComponent(JSON.stringify({ status: 'pending', deviceCode: pcode }));
     const r = await db('GET', '/collections/' + CMD + '/documents?query=' + q + '&limit=' + limit);
     return { ok: true, list: r.list || [] };
   }
@@ -156,8 +199,11 @@ async function handle(req) {
     const limit = Math.min(Number(req.limit) || 5, 20);
     const hold = Math.min(Math.max(Number(req.hold) || 0, 0), 25000);
     const code = req.deviceCode || '';
+    // 同 poll：不声明设备的 sync 一律当「没有活儿」，否则全局队列会把别人的命令
+    // 交给第一台来取的电脑执行。
+    if (!String(code).trim()) return { ok: true, commands: [], termIn: [], agentIn: [], waited: 0 };
     const deadline = Date.now() + hold;
-    const qPending = encodeURIComponent('{"status":"pending"}');
+    const qPending = encodeURIComponent(JSON.stringify({ status: 'pending', deviceCode: code }));
     const t0 = Date.now();
     let out = null;
     do {
@@ -188,6 +234,9 @@ async function handle(req) {
   }
   if (a === 'update') {
     if (!req.id) return { ok: false, error: 'missing id' };
+    const cur = await db('GET', '/collections/' + CMD + '/documents/' + encodeURIComponent(req.id));
+    const bad = await requireOwner(req, (cur && cur.deviceCode) || '');
+    if (bad) return { ok: false, error: bad };
     const d = Object.assign({}, req.patch || {}); delete d._id;
     await db('PATCH', '/collections/' + CMD + '/documents', { query: { _id: req.id }, data: { $set: d } });
     return { ok: true, id: req.id };
@@ -247,7 +296,10 @@ async function handle(req) {
     return { ok: true, list: out, loggedIn: !!uid };
   }
   if (a === 'term_in') {
-    const r = await db('GET', '/collections/term_in_4759588622381809665/documents?query=' + encodeURIComponent('{"status":"pending"}') + '&limit=5');
+    const tcode = String(req.deviceCode || '').trim();
+    if (!tcode) return { ok: true, list: [] };
+    const q = encodeURIComponent(JSON.stringify({ status: 'pending', deviceCode: tcode }));
+    const r = await db('GET', '/collections/term_in_4759588622381809665/documents?query=' + q + '&limit=5');
     return { ok: true, list: r.list || [] };
   }
   if (a === 'term_ack') {
@@ -261,13 +313,18 @@ async function handle(req) {
     return { ok: true };
   }
   if (a === 'term_send') {
+    const bad = await requireOwner(req, req.deviceCode);
+    if (bad) return { ok: false, error: bad };
     const doc = { deviceCode: req.deviceCode || '', data: req.data || '', status: 'pending', createdAt: Date.now() };
     const r = await db('POST', '/collections/term_in_4759588622381809665/documents', { data: [doc] });
     return { ok: true, id: (r.insertedIds && r.insertedIds[0]) || '' };
   }
   if (a === 'term_read') {
     const from = Number(req.from) || 0;
-    const q = encodeURIComponent(JSON.stringify({ seq: { $gt: from } }));
+    const rcode = deviceCodeOf(req);
+    const bad = await requireOwner(req, rcode);
+    if (bad) return { ok: false, error: bad };
+    const q = encodeURIComponent(JSON.stringify({ seq: { $gt: from }, deviceCode: rcode }));
     const r = await db('GET', '/collections/term_out_4759588622381809665/documents?query=' + q + '&limit=20&order=' + encodeURIComponent('[{"field":"seq","direction":"desc"}]'));
     const list = r.list || [];
     if (!list.length) return { ok: true, text: '', seq: from, count: 0 };
@@ -277,6 +334,8 @@ async function handle(req) {
     return { ok: true, text: list[0].text || '', seq: isNaN(n) ? from : n, count: 1 };
   }
   if (a === 'term_shell_set') {
+    const bad = await requireOwner(req, req.deviceCode);
+    if (bad) return { ok: false, error: bad };
     await db('PATCH', '/collections/devices/documents', {
       query: { deviceCode: req.deviceCode },
       data: { $set: { termShell: req.shell || 'gitbash', termShellAt: Date.now() } },
@@ -284,6 +343,8 @@ async function handle(req) {
     return { ok: true };
   }
   if (a === 'term_restart') {
+    const bad = await requireOwner(req, req.deviceCode);
+    if (bad) return { ok: false, error: bad };
     await db('PATCH', '/collections/devices/documents', {
       query: { deviceCode: req.deviceCode },
       data: { $set: { termRestartAt: Date.now() } },
@@ -297,11 +358,15 @@ async function handle(req) {
       return { ok: true, shell: d.termShell || 'gitbash', at: d.termShellAt || 0, restartAt: Number(ra) || 0 };
   }
   if (a === 'agent_in') {
-    const q = encodeURIComponent(JSON.stringify({ status: 'pending' }));
+    const acode = String(req.deviceCode || '').trim();
+    if (!acode) return { ok: true, list: [] };
+    const q = encodeURIComponent(JSON.stringify({ status: 'pending', deviceCode: acode }));
     const r = await db('GET', '/collections/agent_in_4759588622381809665/documents?query=' + q + '&limit=3');
     return { ok: true, list: r.list || [] };
   }
   if (a === 'agent_send') {
+    const bad = await requireOwner(req, req.deviceCode);
+    if (bad) return { ok: false, error: bad };
     const doc = {
       deviceCode: req.deviceCode || '', agent: req.agent || 'claude', exe: req.exe || req.agent || 'claude',
       text: req.text || '', headless: req.headless || '0', status: 'pending', createdAt: Date.now(),
@@ -325,6 +390,8 @@ async function handle(req) {
   if (a === 'device_self_status') {
     const code = req.deviceCode || '';
     if (!code) return { ok: false, error: '缺 deviceCode' };
+    // 不是自己的设备：不报错，但也别泄露归属信息
+    if (await requireOwner(req, code)) return { ok: true, bound: false, owner: '', alias: '' };
     const q = encodeURIComponent(JSON.stringify({ deviceCode: code }));
     const fr = await db('GET', '/collections/' + DEV + '/documents?query=' + q + '&limit=1');
     const hit = (fr.list || [])[0];
@@ -342,6 +409,8 @@ async function handle(req) {
   if (a === 'device_self_release') {
     const code = req.deviceCode || '';
     if (!code) return { ok: false, error: '缺 deviceCode' };
+    const bad = await requireOwner(req, code);
+    if (bad) return { ok: false, error: bad };
     const q = encodeURIComponent(JSON.stringify({ deviceCode: code }));
     const fr = await db('GET', '/collections/' + DEV + '/documents?query=' + q + '&limit=1');
     const hit = (fr.list || [])[0];
@@ -476,6 +545,9 @@ http.createServer((req, res) => {
     // 这个 token 和 kuaichuan-fn 用的是同一套签发规则，所以能直接解出 uid。
     // 解不出来就是匿名调用 —— 匿名一律当「没有自己的设备」处理。
     p.uid = uidTok || wxOpenid || '';
+    // 身份上下文交给 handle：管理员密钥 / 设备令牌
+    p.isAdmin = keyOk;
+    p.isDevice = !!dev;
     // 设备令牌只能操作自己那台设备：客户端报的 deviceCode 一律覆盖成令牌里的。
     if (dev) {
       if (p.deviceCode && String(p.deviceCode) !== dev) {

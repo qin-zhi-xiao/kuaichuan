@@ -78,6 +78,27 @@ relay 用定长比较校验它与服务端 `KC_API_KEY` 是否一致：
 > 🔁 **轮换 Key 后**，记得同步更新 exe 同目录的 `.cloudbase-apikey`（或用 `--apikey` 传入），
 > 否则 exe 仍带旧值，与新 `KC_API_KEY` 对不上会全部 401。
 
+## 设备隔离与归属校验（2026-12-05，重要）
+
+网关鉴权只管「你是谁」，不管「你动的是谁的设备」。2026-12-05 实测出一条严重的洞：
+
+> `sync` / `poll` 拉待执行命令时**没按 `deviceCode` 过滤**，而 `claim` 对任何码（包括不存在的）
+> 都会凭空建档并签发会话令牌。于是**零凭据**就能：`claim(瞎编码)` 拿令牌 →
+> `send(瞎编码, 任意 shell)` → 电脑端把命令当自己的执行完（实测 `done(exit 0)`）。
+
+现在 relay 侧三处都收紧了，exe 侧另有一道兜底（`gw_handle` 丢弃 `deviceCode` 不是本机的命令）：
+
+| 位置 | 规则 |
+|---|---|
+| `poll` / `sync` | 必须带 `deviceCode`，查询条件加 `deviceCode` 过滤；不带码一律返回空活 |
+| `term_in` / `agent_in` / `term_read` | 同上，按设备过滤；`term_read` 老客户端不带码时从 `uid=pair:<码>` 回推 |
+| `send` / `term_send` / `agent_send` / `term_shell_set` / `term_restart` / `term_read` / `get` / `update` | 走 `requireOwner()`：电脑端（设备令牌）必须操作自己那台；手机端 uid 必须等于该设备 `owner`；匿名直接拒 |
+| `claim` | 设备未归属时**必须**对上 `confirmCode`（以前不传就能跳过校验）；已归属保持老行为 |
+
+> 仍然存在的设计取舍：**知道配对码就能接管这台电脑**（`claim` 即认领）。
+> 所以配对码必须当密钥看——现由 `dist/.device-code` 决定（`.gitignore:dist/.device-code`），
+> 启动脚本 `launch.cmd` 动态读取，仓库里只见回落值 `886613`。别把真码提交进仓库。
+
 ## 部署步骤
 
 1. CloudBase 控制台 → **云函数** → HTTP 云函数（Node.js）
