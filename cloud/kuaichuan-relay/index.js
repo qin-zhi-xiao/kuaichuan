@@ -143,6 +143,10 @@ async function handle(req) {
     if (!SESS_SECRET) return { ok: false, error: 'KC_SESS_SECRET 未配置' };
     const code = String(req.code || '').trim();
     const cc = String(req.confirmCode || '').trim();
+    // 认领人自称叫什么（微信昵称）。只进 ownerName 这个「展示用」字段，
+    // 不参与 requireOwner 的归属判定 —— owner 仍然是 pair:<码>。
+    // 以前这里完全不带昵称，导致电脑端只能显示兜底文案「某个账号」。
+    const nick = String(req.nick || '').trim().slice(0, 24);
     if (!code) return { ok: false, error: 'missing code' };
     const q = encodeURIComponent(JSON.stringify({ deviceCode: code }));
     const f = await db('GET', '/collections/' + DEV + '/documents?query=' + q + '&limit=1');
@@ -151,18 +155,28 @@ async function handle(req) {
       // 设备记录不见了（容器重启 / 内存态被清）：直接补一条已归属的记录。
       // 电脑端下一轮 sync 才会看到 bound=true 继续干活，所以这里不能只报错。
       const owner0 = 'pair:' + code;
-      await db('POST', '/collections/' + DEV + '/documents', {
-        data: [{ deviceCode: code, owner: owner0, lastSeen: Date.now(), createdAt: Date.now() }]
-      });
-      return { ok: true, owner: owner0, token: mintSess(owner0), created: true };
+      const rec = { deviceCode: code, owner: owner0, lastSeen: Date.now(), createdAt: Date.now() };
+      if (nick) rec.ownerName = nick;
+      await db('POST', '/collections/' + DEV + '/documents', { data: [rec] });
+      return { ok: true, owner: owner0, ownerName: nick, token: mintSess(owner0), created: true };
     }
     // 已归属的设备：老客户端会省略 confirmCode，这里保持原有行为（码本身就是凭据）；
     // 还没归属时必须对上电脑窗口上那个 6 位确认码，否则等于「知道配对码就能抢先占机」。
-    if (d.owner) return { ok: true, owner: d.owner, token: mintSess(d.owner), already: true };
+    if (d.owner) {
+      // 再次认领时昵称可能改过，顺手同步一次；没有新昵称就沿用旧的。
+      if (nick && nick !== d.ownerName) {
+        await db('PATCH', '/collections/' + DEV + '/documents', {
+          query: { _id: d._id }, data: { $set: { ownerName: nick } },
+        });
+      }
+      return { ok: true, owner: d.owner, ownerName: nick || d.ownerName || '', token: mintSess(d.owner), already: true };
+    }
     if (d.confirmCode && String(d.confirmCode) !== cc) return { ok: false, error: 'confirmCode 不对（看电脑窗口上那个 6 位）' };
     const owner = 'pair:' + code;
-    await db('PATCH', '/collections/' + DEV + '/documents', { query: { _id: d._id }, data: { $set: { owner: owner } } });
-    return { ok: true, owner: owner, token: mintSess(owner) };
+    const set0 = { owner: owner };
+    if (nick) set0.ownerName = nick;
+    await db('PATCH', '/collections/' + DEV + '/documents', { query: { _id: d._id }, data: { $set: set0 } });
+    return { ok: true, owner: owner, ownerName: nick, token: mintSess(owner) };
   }
   if (a === 'ping') {
     const p = await db('GET', '/collections/' + CMD + '/documents?limit=1');
@@ -398,11 +412,21 @@ async function handle(req) {
     if (!hit) return { ok: true, bound: false, owner: '', alias: '' };
     let owner = '';
     if (hit.owner) {
-      const uq = encodeURIComponent(JSON.stringify({ uid: hit.owner }));
-      const uf = await db('GET', '/collections/users/documents?query=' + uq + '&limit=1');
-      const u = (uf.list || [])[0];
-      if (u) owner = u.nickname || u.email || '某个账号';
-      else owner = '某个账号';
+      if (hit.ownerName) {
+        // 认领时手机端报上来的昵称，最贴近「谁在用这台电脑」
+        owner = String(hit.ownerName);
+      } else if (String(hit.owner).indexOf('pair:') === 0) {
+        // 配对码身份：它根本不是 users 表里的一条账号，拿它去查 uid 永远查不到，
+        // 以前就是这样一路掉到兜底文案「某个账号」的。这里直说清楚。
+        owner = '配对码接入 ' + String(hit.owner).slice(-6);
+      } else {
+        const uq = encodeURIComponent(JSON.stringify({ uid: hit.owner }));
+        const uf = await db('GET', '/collections/users/documents?query=' + uq + '&limit=1');
+        const u = (uf.list || [])[0];
+        // 连真账号都查不到时给出可辨认的短码，别再含糊成「某个账号」
+        owner = u ? (u.nickname || u.email || ('账号 #' + String(hit.owner).slice(-6)))
+                  : ('账号 #' + String(hit.owner).slice(-6));
+      }
     }
     return { ok: true, bound: !!hit.owner, owner: owner, alias: hit.alias || '' };
   }
@@ -417,7 +441,7 @@ async function handle(req) {
     if (!hit) return { ok: false, error: '这台电脑还没注册到云端' };
     await db('PATCH', '/collections/' + DEV + '/documents', {
       query: { _id: hit._id },
-      data: { $set: { owner: '', alias: '', releasedAt: Date.now() } },
+      data: { $set: { owner: '', ownerName: '', alias: '', releasedAt: Date.now() } },
     });
     return { ok: true };
   }

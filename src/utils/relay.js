@@ -63,13 +63,27 @@ function cloudHttp(action, payload) {
 }
 
 // 配对码认领：成功后把会话令牌存下来，后续所有云端调用自动带上
-function cloudClaim(code, confirmCode) {
+// nick：认领人自称（微信昵称）。只用于电脑端「已绑定：xxx」的展示，
+// 不参与归属判定，所以留空也不影响能不能控机。
+function cloudClaim(code, confirmCode, nick) {
   var c = String(code || '').trim();
   if (!c) return Promise.reject(new Error('先填电脑上显示的配对码'));
-  return cloudHttp('claim', { code: c, confirmCode: confirmCode || '' }).then(function (r) {
+  return cloudHttp('claim', { code: c, confirmCode: confirmCode || '', nick: nick || selfNick() }).then(function (r) {
     if (r && r.token) setCloudToken(r.token);
     return r;
   });
+}
+
+// 登录了才报名字；没登录就报空，让云端走「配对码接入」那种说法
+function selfNick() {
+  try {
+    var u = require('./user.js');
+    if (!u.isLoggedIn()) return '';
+    var n = u.displayName();
+    // displayName() 对匿名/未登录会回占位词，这些不能当昵称传上去
+    if (!n || n === '未登录' || n === '匿名用户') return '';
+    return n;
+  } catch (e) { return ''; }
 }
 
 function cloudForget() { setCloudToken(''); }
