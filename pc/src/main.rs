@@ -1120,7 +1120,7 @@ fn handle_conn(mut stream: TcpStream, app: App) {
             }
             let body = format!("{{\"action\":\"device_self_status\",\"deviceCode\":\"{}\"}}",
                 gw_json_url(&app.cfg.device_code));
-            let key = match read_key() {
+            let key = match gw_cred() {
                 Some(k) => k,
                 None => {
                     respond(&mut stream, 500,
@@ -1151,7 +1151,7 @@ fn handle_conn(mut stream: TcpStream, app: App) {
                 respond(&mut stream, 400, "{\"ok\":false,\"error\":\"仅云端模式可解绑\"}", "application/json");
                 return;
             }
-            let key = match read_key() {
+            let key = match gw_cred() {
                 Some(k) => k,
                 None => {
                     respond(&mut stream, 500, "{\"ok\":false,\"error\":\"找不到 API Key\"}", "application/json");
@@ -1183,17 +1183,27 @@ fn handle_conn(mut stream: TcpStream, app: App) {
             // 问完再决定给哪一页，既不会让已绑定的设备闪绑定页，
             // 也不会让未绑定的设备错误地看到完整控制台。
             if app.cfg.gw && !app.cfg.lan && !*POLLED.lock().unwrap_or_else(|e| e.into_inner()) {
-                if let Some(k) = read_key() {
+                if let Some(k) = gw_cred() {
                     let body = format!("{{\"action\":\"device_self_status\",\"deviceCode\":\"{}\"}}",
                         gw_json_url(&app.cfg.device_code));
-                    if let Ok(r) = gw_call(&app.cfg.gw_url, &k, &body) {
-                        *IS_BOUND.lock().unwrap_or_else(|e| e.into_inner()) = resp_bound(&r);
-                        *POLLED.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                    match gw_call(&app.cfg.gw_url, &k, &body) {
+                        Ok(r) => {
+                            *IS_BOUND.lock().unwrap_or_else(|e| e.into_inner()) = resp_bound(&r);
+                            *POLLED.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                        }
+                        Err(e) => {
+                            // 查不到归属（凭据缺失/云端不通）不能当成「已绑定」，
+                            // 那样会直接把完整控制台摆出来，用户既看不到配对码也找不到绑定入口。
+                            klog(&format!("    [console] 归属查询失败，按未绑定处理: {}", e));
+                        }
                     }
                 }
             }
+            // 判据：云端模式 + 没确认过绑定 → 绑定页。
+            // 以前还额外要求 POLLED（必须查询成功过），导致查询失败时既不显示绑定页、
+            // 又因为 IS_BOUND 默认 false 而把完整控制台显示出来 —— 用户看到「查询失败」
+            // 却还是控制台，而不是应该出现的绑定页。
             let show_bind = app.cfg.gw && !app.cfg.lan
-                && *POLLED.lock().unwrap_or_else(|e| e.into_inner())
                 && !*IS_BOUND.lock().unwrap_or_else(|e| e.into_inner());
             let html = if show_bind { BIND_HTML } else { CONSOLE_HTML };
             respond(&mut stream, 200, html, "text/html; charset=utf-8");
@@ -1758,6 +1768,25 @@ fn read_key() -> Option<String> {
     read_trim(&dir.join(".cloudbase-apikey"))
 }
 
+/// 云端调用该用什么凭据。
+/// 老路线是 .cloudbase-apikey（管理员密钥，正在淘汰）；
+/// 现在的默认路线是 .device-token（配对码 + 本机口令换来的设备令牌）。
+/// 只读 apikey 的话，一切「查归属/查状态」的接口在没有 apikey 的机器上必然失败。
+fn gw_cred() -> Option<String> {
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    if let Some(k) = read_trim(&dir.join(".cloudbase-apikey")) {
+        if !k.is_empty() {
+            return Some(k);
+        }
+    }
+    let t = read_trim(&dir.join(".device-token"))?;
+    if t.is_empty() {
+        None
+    } else {
+        Some(t)
+    }
+}
+
 /// 允许手机读写的配置文件（白名单，写死）
 ///
 /// 安全边界：只放非敏感配置。
@@ -1835,7 +1864,8 @@ fn detect_agents() -> Vec<AgentInfo> {
             };
             // 「装上」和「能对话」是两件事，这里按名字判可用性
             let (ok, note) = if name.contains("Harness") {
-                (false, String::from("交互式应用，暂不支持在这里对话"))
+                // dsh 有 headless 单发模式（--profile headless <prompt>），可用
+                (true, String::new())
             } else if name.contains("Ollama") {
                 if ver.contains("could not connect") {
                     (false, String::from("服务没在跑：先执行 ollama serve"))
@@ -3509,6 +3539,8 @@ fn agent_bin(hint: &str) -> String {
         vec![format!("{}\\AppData\\Local\\hermes\\bin\\hermes.exe", home)]
     } else if hint.contains("codex") {
         vec![format!("{}\\AppData\\Roaming\\npm\\codex.cmd", home)]
+    } else if hint.contains("dsh") || hint.contains("harness") || hint.contains("deepseek") {
+        vec![format!("{}\\AppData\\Roaming\\npm\\dsh.cmd", home)]
     } else {
         vec![format!("{}\\AppData\\Roaming\\npm\\claude.cmd", home)]
     };
@@ -3548,15 +3580,22 @@ fn agent_run_start(text: &str, agent: &str) -> Result<(), String> {
     let low = agent.to_ascii_lowercase();
     let is_codex = low.contains("codex");
     let is_hermes = low.contains("hermes");
-    // dsh / ollama 没有可用的单发模式（dsh 是 profile 启动器，ollama 本机没装）
+    // dsh 有 headless 单发模式：`dsh --profile headless <prompt>`，实测能出纯文本。
+    // （之前我误判成「只有交互式」，把 dsh 硬拒了，列表里也就看不到它。）
+    let is_dsh = low.contains("harness") || low == "dsh" || low.contains("deepseek");
     if low.contains("ollama") {
         return Err(String::from("这台没装 ollama"));
     }
-    if low.contains("harness") || low == "dsh" {
-        return Err(String::from("DeepSeek Harness 是交互式应用，暂不支持在这里对话"));
-    }
     let bin = agent_bin(&low);
-    let mut args: Vec<String> = if is_hermes {
+    let mut args: Vec<String> = if is_dsh {
+        vec![
+            String::from("/c"),
+            bin.clone(),
+            String::from("--profile"),
+            String::from("headless"),
+            prompt,
+        ]
+    } else if is_hermes {
         vec![
             String::from("/c"),
             bin.clone(),
@@ -3643,8 +3682,8 @@ fn agent_run_start(text: &str, agent: &str) -> Result<(), String> {
         }
     }
     c.args(&args).stdout(Stdio::piped()).stderr(Stdio::piped());
-    if is_codex || is_hermes {
-        // 这两个都会去读 stdin，不关掉就会一直等输入
+    if is_codex || is_hermes || is_dsh {
+        // 这几个都会去读 stdin，不关掉就会一直等输入
         c.stdin(Stdio::null());
     } else {
         c.creation_flags(CREATE_NO_WINDOW);
@@ -3748,7 +3787,7 @@ fn agent_run_start(text: &str, agent: &str) -> Result<(), String> {
             if t.is_empty() {
                 continue;
             }
-            if is_codex || is_hermes {
+            if is_codex || is_hermes || is_dsh {
                 agent_ev_push(&format!("{{\"type\":\"text\",\"text\":\"{}\"}}", esc(t)));
             } else {
                 // claude 自己会吐一条 {"type":"result",…}，记下来，收尾线程就不重复发

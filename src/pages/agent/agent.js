@@ -505,8 +505,9 @@ Page({
         return;
       }
       self.startEvPoll();
-    }).catch(function () {
-      self.pushAi('（连不上电脑端）');
+    }).catch(function (err) {
+      var msg = (err && (err.message || err.errMsg)) || '未知错误';
+      self.pushAi('（发送失败：' + msg + '）');
       self.setData({ ptyHint: '' });
     });
   },
