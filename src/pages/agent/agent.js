@@ -44,6 +44,8 @@ function toLines(screen) {
   var raw = s.split('\n');
   var out = [];
   for (var k = 0; k < raw.length; k++) {
+    // #C 光标行、#K 颜色表都是电脑端附带的元数据，不是智能体说的话
+    if (raw[k].slice(0, 2) === '#K' || raw[k].slice(0, 2) === '#C') continue;
     var c = clean(raw[k]);
     if (c) out.push(c);
   }

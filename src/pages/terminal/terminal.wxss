@@ -56,6 +56,13 @@
   padding: 12rpx 16rpx 40rpx;
   box-sizing: border-box;
 }
+/* 一行就是终端的一行。min-height 保证空行也占位，
+   nowrap 让宽内容横向溢出由 scroll-view 接管，而不是折行把排版搞乱。 */
+.row {
+  min-height: 32rpx;
+  line-height: 1.45;
+  white-space: nowrap;
+}
 .mono {
   font-family: Consolas, "DejaVu Sans Mono", "Courier New", monospace;
   font-size: 22rpx;

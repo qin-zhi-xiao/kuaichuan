@@ -10,8 +10,14 @@
   </view>
 
   <scroll-view class="screen" scroll-y scroll-x scroll-top="{{scrollTop}}">
+    <!-- 一行一个 view，行内按颜色切成若干 text：电脑端算好的颜色表在这里落地。
+         space="nbsp" 是必须的，否则连续空格会被吞掉，终端就对齐不了。 -->
     <view class="grid">
-      <text class="mono" user-select>{{screen}}</text>
+      <view class="row" wx:for="{{rows}}" wx:for-item="row" wx:for-index="ri">
+        <text class="mono" user-select space="nbsp"
+              wx:for="{{row}}" wx:for-item="seg" wx:for-index="ci"
+              style="{{seg.c ? 'color:#' + seg.c : ''}}">{{seg.t}}</text>
+      </view>
     </view>
   </scroll-view>
 

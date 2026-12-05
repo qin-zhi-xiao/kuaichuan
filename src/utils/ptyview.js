@@ -38,6 +38,9 @@ function toLines(screen) {
   var raw = s.split('\n');
   var out = [];
   for (var k = 0; k < raw.length; k++) {
+    // 电脑端在快照末尾追加一行颜色表（#K行:起-止:RRGGBB;…），
+    // 它是给终端页上色用的元数据，绝不能当成智能体的输出念出来。
+    if (raw[k].slice(0, 2) === '#K' || raw[k].slice(0, 2) === '#C') continue;
     var c = clean(raw[k]);
     if (c) out.push(c);
   }

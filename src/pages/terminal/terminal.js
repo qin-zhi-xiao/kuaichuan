@@ -64,10 +64,83 @@ function splitCursor(screen) {
   return { cursor: '', body: screen || '' };
 }
 
+// ---------------- 上色 ----------------
+// 电脑端在整屏文本末尾追加一行颜色表，格式：
+//   #K行:起-止:RRGGBB;行:起-止:RRGGBB;…
+// 行号、列号都从 0 起，是「游程编码」——只列非默认色的片段，
+// 所以一整屏通常几十条就够，比逐格传省得多。
+// 电脑端没解析到颜色时不会有这一行，客户端也要能照常显示。
+function parseColors(s) {
+  var map = {};
+  var parts = String(s || '').split(';');
+  for (var i = 0; i < parts.length; i++) {
+    var p = parts[i];
+    if (!p) continue;
+    var c1 = p.indexOf(':');
+    if (c1 < 0) continue;
+    var c2 = p.indexOf(':', c1 + 1);
+    if (c2 < 0) continue;
+    var r = parseInt(p.slice(0, c1), 10);
+    var ab = p.slice(c1 + 1, c2).split('-');
+    var a = parseInt(ab[0], 10);
+    var b = parseInt(ab[1], 10);
+    var col = p.slice(c2 + 1).toLowerCase();
+    if (isNaN(r) || isNaN(a) || isNaN(b) || !/^[0-9a-f]{6}$/.test(col)) continue;
+    if (!map[r]) map[r] = [];
+    map[r].push({ a: a, b: b, c: col });
+  }
+  return map;
+}
+
+// 把「整屏文本 + 颜色表」切成一行一行的色块数组。
+// 输出形如 [[{t:'abc',c:'cd3131'},{t:' def'}], …]，WXML 逐段渲染。
+function buildRows(text, map) {
+  var lines = String(text || '').split('\n');
+  var out = [];
+  for (var r = 0; r < lines.length; r++) {
+    var line = lines[r];
+    var spans = map && map[r];
+    if (!spans || !spans.length) {
+      out.push([{ t: line }]);
+      continue;
+    }
+    var segs = [];
+    var pos = 0;
+    for (var i = 0; i < spans.length; i++) {
+      var sp = spans[i];
+      var a = Math.max(0, sp.a);
+      var b = Math.min(line.length - 1, sp.b);
+      if (b < a) continue;
+      if (a > pos) segs.push({ t: line.slice(pos, a) });
+      var seg = line.slice(a, b + 1);
+      if (seg) segs.push({ t: seg, c: sp.c });
+      pos = b + 1;
+    }
+    if (pos < line.length) segs.push({ t: line.slice(pos) });
+    out.push(segs.length ? segs : [{ t: '' }]);
+  }
+  return out;
+}
+
+function parseScreen(body) {
+  var s = String(body || '');
+  var at = s.lastIndexOf('\n#K');
+  var text = s;
+  var map = null;
+  if (at >= 0) {
+    text = s.slice(0, at);
+    map = parseColors(s.slice(at + 3));
+  } else if (s.slice(0, 2) === '#K') {
+    text = '';
+    map = parseColors(s.slice(2));
+  }
+  return { text: text.replace(/\s+$/, ''), rows: buildRows(text.replace(/\s+$/, ''), map) };
+}
+
 Page({
   data: {
     sid: 'main',
-    screen: '',
+    rows: [],        // 每行是一个色块数组：[{t:'文本', c:'rrggbb'}]
     cursor: '',
     conn: 'idle', // idle | connecting | live | down
     input: '',
@@ -143,9 +216,10 @@ Page({
     tick();
   },
 
-  // 云端只有文本流，没有整屏快照：留最后 8000 字当滚动缓冲
+  // 云端推的也是整屏快照（term_push 里就是 take_if_dirty 的结果），
+  // 所以直接替换、不要往上叠 —— 叠了画面会一屏一屏往下重复。
   paintCloud: function (txt) {
-    this.cloudBuf = String(this.cloudBuf + txt).slice(-8000);
+    this.cloudBuf = String(txt).slice(-16000);
     this.paint(this.cloudBuf);
   },
 
@@ -265,7 +339,12 @@ Page({
   paint: function (screen) {
     var self = this;
     var sp = splitCursor(screen);
-    this.pending = { screen: sp.body.replace(/\s+$/, ''), cursor: sp.cursor };
+    // 同一帧不重画：颜色表跟着文本一起比，光标挪了也算变化
+    var sig = sp.cursor + '|' + sp.body;
+    if (sig === this.lastSig) return;
+    this.lastSig = sig;
+    var parsed = parseScreen(sp.body);
+    this.pending = { rows: parsed.rows, cursor: sp.cursor };
     if (this.rtimer) return;
     this.rtimer = setTimeout(function () {
       self.rtimer = null;
@@ -273,7 +352,7 @@ Page({
       var next = self.pending;
       // 每次给个更大的 scroll-top，跟着输出滚到底（同一个值不会触发滚动）
       self.tick = (self.tick || 0) + 1;
-      next.scrollTop = next.screen ? 900000 + self.tick : 0;
+      next.scrollTop = next.rows && next.rows.length ? 900000 + self.tick : 0;
       self.setData(next);
     }, RENDER_MS);
   },
