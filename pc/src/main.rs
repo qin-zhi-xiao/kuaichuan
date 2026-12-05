@@ -2624,8 +2624,13 @@ fn run_gateway(mut cfg: Config) {
             if now.saturating_sub(last_scan) >= 60000 {
                 last_scan = now;
                 let fresh = detect_agents();
-                hb_agents = agents_json(&fresh);
-                println!("  [扫描] 已重新识别 {} 个智能体", fresh.len());
+                let fresh_json = agents_json(&fresh);
+                // 只在智能体集合真的变了才打一行。以前是每 60 秒无条件打印，
+                // 录演示视频时满屏滚动，看着像个调试窗口。
+                if fresh_json != hb_agents {
+                    println!("  [扫描] 智能体有变化：{} 个", fresh.len());
+                }
+                hb_agents = fresh_json;
             }
             let lan = local_ip().unwrap_or_default();
             // 已绑定的设备不再上报确认码，让云端字段清干净

@@ -307,6 +307,9 @@ async function main() {
   if (!page) throw new Error('找不到平台页面');
   cdp = new CDP(page.webSocketDebuggerUrl);
   await cdp.ready;
+  // 页面必须在最前面：navigator.clipboard.writeText 在失焦的标签页里会一直挂着不返回，
+  // 表现就是「重写 xxx」之后 timeout Runtime.evaluate。
+  await cdp.send('Page.bringToFront').catch(() => {});
   await cdp.send('Runtime.enable');
   await cdp.js(H);
 

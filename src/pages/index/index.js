@@ -59,10 +59,13 @@ Page({
     var savedShell = wx.getStorageSync('kc_shell') || 'gitbash';
     var savedLabel = { gitbash: 'Git Bash', cmd: 'CMD', powershell: 'PowerShell' }[savedShell] || savedShell;
     var pick = !!(options && options.new);
+    // 一律走真实链路：清掉存储里可能残留的「模拟模式」，
+    // 否则云端会回「[模拟] 已在 … 上执行（没连上真电脑）」这种假输出
+    relay.setMock(false);
     this.setData({
       code: code,
       chosenCode: code,
-      mock: relay.isMock(),
+      mock: false,
       shell: savedShell,
       shellLabel: savedLabel,
       pickMode: pick,

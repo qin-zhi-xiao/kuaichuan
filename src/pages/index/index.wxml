@@ -119,7 +119,7 @@
     <view class="row" style="margin-top:16rpx">
       <view class="btn-ghost" style="flex:1" bindtap="refresh">刷新</view>
       <view style="width:16rpx"></view>
-      <view class="btn-ghost" style="flex:1" bindtap="toggleMock">{{mock ? '关闭模拟' : '先用模拟'}}</view>
+      <view wx:if="{{false}}" class="btn-ghost" style="flex:1" bindtap="toggleMock">{{mock ? '关闭模拟' : '先用模拟'}}</view>
     </view>
     <view class="sub" style="text-align:center;margin-top:20rpx;font-size:22rpx">{{hint}}</view>
     <view class="sub" style="text-align:center;margin-top:6rpx;font-size:18rpx;color:#3a4048">build {{build}}</view>
