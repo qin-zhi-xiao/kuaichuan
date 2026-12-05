@@ -4,7 +4,11 @@ rem Default: cloud relay mode (gw). Pass "lan" as first arg for LAN-only mode.
 setlocal
 set DIST=%~dp0
 set PORT=8765
-set CODE=886613
+rem 配对码优先读同目录 .device-code（被 .gitignore 挡住，不进公开仓库）；
+rem 没有这个文件时才回落到仓库默认值。
+set CODE=
+if exist "%DIST%.device-code" set /p CODE=<"%DIST%.device-code"
+if "%CODE%"=="" set CODE=886613
 set GW=https://relay-356645-10-1544826374.sh.run.tcloudbase.com
 set EXE=%DIST%kuaichuan.exe
 set MODE=--gw %GW%

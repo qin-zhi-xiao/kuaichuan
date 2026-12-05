@@ -1,7 +1,10 @@
 @echo off
 setlocal
 set PORT=8765
-set CODE=886613
+rem 配对码优先读同目录 .device-code，没有则用默认值
+set CODE=
+if exist "%~dp0.device-code" set /p CODE=<"%~dp0.device-code"
+if "%CODE%"=="" set CODE=886613
 set GW=https://eval-lifecycle-d7gf433u22f6c2405.api.tcloudbasegateway.com/v1/functions/kuaichuan-relay
 set EXE=%~dp0kuaichuan-v1.5.0.exe
 if not exist "%EXE%" set EXE=%~dp0kuaichuan.exe

@@ -2767,6 +2767,11 @@ fn run_gateway(mut cfg: Config) {
                 // ---- Agent：拉取待发送的消息 ----
                 for d in list_objects_in(&resp, "agentIn") {
                     let id = match doc_id(&d) { Some(x) => x, None => continue };
+                    // 同 commands：非本机的消息一律丢弃，避免被别人的消息驱动
+                    if json_str(&d, "deviceCode").unwrap_or_default() != code {
+                        gw_update(&cfg.gw_url, &cred, &id, "{\"status\":\"error\",\"stderr\":\"不是发给本机的\"}");
+                        continue;
+                    }
                     let text = json_str(&d, "text").unwrap_or_default();
                     let agent = json_str(&d, "agent").unwrap_or_else(|| "claude".to_string());
                     let exe = json_str(&d, "exe").unwrap_or_else(|| agent.clone());
@@ -2818,6 +2823,12 @@ fn run_gateway(mut cfg: Config) {
                 // ---- 终端：拉取手机端按键 ----
                 for d in list_objects_in(&resp, "termIn") {
                     let id = match doc_id(&d) { Some(x) => x, None => continue };
+                    // 同 commands：非本机的按键直接确认掉，别让它一直挂在队列里
+                    if json_str(&d, "deviceCode").unwrap_or_default() != code {
+                        let ack = format!("{{\"action\":\"term_ack\",\"id\":\"{}\"}}", gw_json_url(&id));
+                        let _ = gw_call(&cfg.gw_url, &cred, &ack);
+                        continue;
+                    }
                     let data = json_str(&d, "data").unwrap_or_default();
                     if data.is_empty() { continue; }
                     if ensure_term().is_ok() && term_write(&data).is_ok() {
@@ -2869,6 +2880,14 @@ fn gw_handle(url: &str, key: &str, code: &str, cfg: &Config, doc: &str) {
     let id = match doc_id(doc) { Some(s) => s, None => return };
     let payload = json_str(doc, "payload").unwrap_or_default();
     let kind = json_str(doc, "kind").unwrap_or_else(|| "shell".to_string());
+    // 只执行明确发给本机配对码的命令。relay 的待执行队列是全局的，
+    // 这里不过滤的话，任何人往队列里塞一条都会被本机执行（等价于远程命令执行）。
+    let target = json_str(doc, "deviceCode").unwrap_or_default();
+    if target != code {
+        println!("  ✗ 丢弃非本机命令（deviceCode={} 本机={}）", target, code);
+        gw_update(url, key, &id, "{\"status\":\"error\",\"stderr\":\"命令不是发给本机的，已丢弃\"}");
+        return;
+    }
     if payload.trim().is_empty() {
         gw_update(url, key, &id, "{\"status\":\"error\",\"stderr\":\"空命令\"}");
         return;
