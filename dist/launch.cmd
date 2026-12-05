@@ -1,14 +1,14 @@
 @echo off
 rem Kuaichuan desktop launcher
+rem Default: cloud relay mode (gw). Pass "lan" as first arg for LAN-only mode.
 setlocal
 set DIST=%~dp0
 set PORT=8765
 set CODE=886613
-set GW=https://eval-lifecycle-d7gf433u22f6c2405-1520376176.ap-shanghai.app.tcloudbase.com/kuaichuan
+set GW=https://relay-356645-10-1544826374.sh.run.tcloudbase.com
 set EXE=%DIST%kuaichuan.exe
-rem default: LAN mode. pass "gw" as first arg to use the cloud relay
-set MODE=--lan
-if /i "%~1"=="gw" set MODE=--gw %GW%
+set MODE=--gw %GW%
+if /i "%~1"=="lan" set MODE=--lan
 if exist "%EXE%" goto haveexe
 if not exist "%DIST%..\releases\kuaichuan.exe" goto noexe
 copy /y "%DIST%..\releases\kuaichuan.exe" "%EXE%" >nul

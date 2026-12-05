@@ -192,7 +192,11 @@ async function handle(req) {
   if (a === 'heartbeat') {
     const code = req.deviceCode;
     if (!code) return { ok: false, error: 'missing deviceCode' };
+    // lanIp / lanPort 必须一起存：小程序「同一 WiFi 自动切直连」靠它，
+    // 以前这里没带，云端永远是空字符串，手机只会一直走中转。
     const payload = { deviceCode: code, name: req.name || '', lastSeen: Date.now(), agents: req.agents || [], confirmCode: req.confirmCode || '' };
+    if (req.lanIp) payload.lanIp = String(req.lanIp);
+    if (req.lanPort) payload.lanPort = Number(req.lanPort) || 8765;
     const q = encodeURIComponent(JSON.stringify({ deviceCode: code }));
     const f = await db('GET', '/collections/' + DEV + '/documents?query=' + q + '&limit=1');
     const l = f.list || [];
