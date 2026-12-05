@@ -19,8 +19,13 @@
 | 云函数 | 变量 | 说明 |
 |---|---|---|
 | `kuaichuan-relay` | `KC_API_KEY` | 云开发 API Key。**必填**：既是数据库访问凭据，也是网关鉴权凭据 |
+| `kuaichuan-relay` | `KC_DEV_SECRET` | 设备令牌签名密钥。**必填**：电脑端用「配对码 + 本机口令」换令牌时签发，`device_auth` 依赖它 |
+| `kuaichuan-relay` | `KC_SESS_SECRET` | 手机端「配对码认领」会话令牌签名密钥。**必填**，且必须与 `kuaichuan-fn` 用的是同一串（`claim` 签发的 token 要能被 `kuaichuan-fn` 校验） |
 | `kuaichuan-fn` | `KC_API_KEY` | 同上 |
-| `kuaichuan-fn` | `KC_SESS_SECRET` | 登录会话签名密钥，用随机长串生成 |
+| `kuaichuan-fn` | `KC_SESS_SECRET` | 登录会话签名密钥，用随机长串生成；需与 relay 保持一致 |
+
+> ⚠️ **不要设置弱密钥回退**（如 `'kc-dev'`）：缺 `KC_DEV_SECRET` 时 `device_auth` 会直接拒绝，
+> 缺 `KC_SESS_SECRET` 时 `claim` 直接拒绝。两者都不降级成硬编码值——否则任何人都能伪造令牌接管设备。
 
 > ⚠️ 密钥**不要写回源码**。旧 Key 曾随源码进入公开仓库历史，
 > 已于 **2026-11-16 轮换并吊销**；线上两个函数当前均已配好上述变量（见文末整修记录）。
@@ -48,7 +53,7 @@ relay 用定长比较校验它与服务端 `KC_API_KEY` 是否一致：
 
 1. CloudBase 控制台 → **云函数** → HTTP 云函数（Node.js）
 2. 用 [`kuaichuan-relay/index.js`](./kuaichuan-relay/index.js) 全文替换在线代码
-3. 在函数配置里添加环境变量 `KC_API_KEY`
+3. 在函数配置里添加环境变量 `KC_API_KEY`、`KC_DEV_SECRET`、`KC_SESS_SECRET`（后两者都要随机长串，且 `KC_SESS_SECRET` 与 `kuaichuan-fn` 一致）
 4. 部署；`kuaichuan-fn` 同样要配 `KC_API_KEY` 与 `KC_SESS_SECRET` 后重新部署
 5. 打开 HTTP 网关，给函数配一条路径，拿到完整地址
 6. 自检（注意带 `Authorization`）：

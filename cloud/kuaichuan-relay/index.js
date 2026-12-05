@@ -83,6 +83,8 @@ async function handle(req) {
   // 设备侧入场券：电脑端拿「配对码 + 本机口令」换设备令牌。
   // 这是唯一不需要凭据的接口，它自己就是凭据的来源。
   if (a === 'device_auth') {
+    // 没配 KC_DEV_SECRET 时绝不签令牌：否则等于发一张人人可伪造的入场券
+    if (!DEV_SECRET) return { ok: false, error: 'KC_DEV_SECRET 未配置' };
     const code = String(req.code || '').trim();
     const secret = String(req.secret || '');
     if (!code || secret.length < 16) return { ok: false, error: 'missing code/secret' };
@@ -105,6 +107,7 @@ async function handle(req) {
   // 这是演示用的轻量方案——不走账号登录（那条路依赖已经停服的云函数），
   // 代价是「知道配对码的人就能控这台电脑」，配对码只显示在电脑那一侧的窗口上。
   if (a === 'claim') {
+    if (!SESS_SECRET) return { ok: false, error: 'KC_SESS_SECRET 未配置' };
     const code = String(req.code || '').trim();
     const cc = String(req.confirmCode || '').trim();
     if (!code) return { ok: false, error: 'missing code' };
@@ -368,11 +371,15 @@ function tokenOk(given) {
 // 设备口令（每台电脑自己生成、存在 .device-secret）在首次 device_auth 时登记成
 // deviceSecret 的 sha256；以后每次换令牌都要再报一次口令，对不上就拒绝。
 // 这样别人的 exe 拿不到我们的密钥，也冒充不了已有设备。
-const DEV_SECRET = process.env.KC_DEV_SECRET || process.env.KC_SESS_SECRET || 'kc-dev';
+// 不设弱密钥回退：没配就是没配，宁可快速失败也不让线上裸奔。
+// 与 kuaichuan-fn 的约定一致 —— 会话密钥只在 KC_SESS_SECRET 里，绝不用设备密钥顶替。
+const DEV_SECRET = process.env.KC_DEV_SECRET || '';
+if (!DEV_SECRET) console.error("[kuaichuan-relay] 未配置 KC_DEV_SECRET：设备令牌接口将不可用");
 const sha256 = s => crypto.createHash('sha256').update(String(s)).digest('hex');
 const DEV_TTL_MS = 30 * 24 * 3600 * 1000;
 
 function mintDeviceToken(code) {
+  if (!DEV_SECRET) return '';
   const body = b64u(code + '|' + (Date.now() + DEV_TTL_MS));
   const sig = crypto.createHmac('sha256', DEV_SECRET).update(body).digest('hex').slice(0, 32);
   return body + '.' + sig;
@@ -402,12 +409,16 @@ function deviceFromToken(tok) {
 //   body  = base64url(uid + '|' + expireMs)      // + → - , / → _ , 去掉尾部 =
 //   token = body + '.' + hmacSha256(body, SESS_SECRET).hex.slice(0, 32)
 // 先用 HMAC 防伪造，再解析出 uid。任何一步不对都返回空串（= 匿名）。
-const SESS_SECRET = process.env.KC_SESS_SECRET || DEV_SECRET;
+// 登录会话密钥必须独立配置，绝不回退到设备密钥或硬编码值。
+// 缺配置时 uidFromToken() 会返回空串（= 匿名），登录类操作应报「未配置」。
+const SESS_SECRET = process.env.KC_SESS_SECRET || '';
+if (!SESS_SECRET) console.error("[kuaichuan-relay] 未配置 KC_SESS_SECRET：登录会话校验将不可用");
 const b64u = s => Buffer.from(s).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const unb64u = s => Buffer.from(s.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString();
 
 // 会话令牌：给「凭配对码认领」的手机端发一张，格式与 uidFromToken 完全一致。
 function mintSess(uid) {
+  if (!SESS_SECRET) return '';
   const body = b64u(uid + '|' + (Date.now() + DEV_TTL_MS));
   const sig = crypto.createHmac('sha256', SESS_SECRET).update(body).digest('hex').slice(0, 32);
   return body + '.' + sig;
