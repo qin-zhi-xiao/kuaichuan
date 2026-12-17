@@ -1,8 +1,9 @@
+/* 顶部标签栏 —— Apple 风格：白底、发丝线分隔、选中态黑色下划线 */
 .kt {
   display: flex;
   align-items: stretch;
-  height: 72rpx;
-  background: var(--c-bg);
+  height: var(--h-tabbar);
+  background: var(--c-surface);
   border-bottom: 1rpx solid var(--c-line-3);
   overflow-x: auto;
   flex-shrink: 0;
@@ -10,15 +11,18 @@
 .kt-tab {
   display: flex;
   align-items: center;
-  padding: 0 18rpx;
-  color: var(--c-text-3);
+  padding: 0 20rpx;
+  color: var(--c-text-4);
   font-size: var(--fs-sm);
   border-right: 1rpx solid var(--c-line-3);
   white-space: nowrap;
+  transition: color var(--dur-fast) var(--ease);
 }
+/* 选中态：文字变黑加粗 + 底部黑色细线
+   不用底色块——灰底页面上出现色块会显脏，下划线更克制 */
 .kt-tab.on {
   color: var(--c-text);
-  background: var(--c-surface);
+  font-weight: 600;
   box-shadow: inset 0 -3rpx 0 var(--c-accent);
 }
 .kt-t { margin-right: var(--sp-1); }

@@ -1,21 +1,21 @@
 /* ---------- 局部令牌：终端专属配色 ---------- */
 page {
-  --tm-head-bg:    #1b1f24;
-  --tm-key-bg:     #14181d;
-  --tm-key-press:  #1d242b;
-  --tm-line:       #2c343d;
-  --tm-text:       #d7e0e8;
-  --tm-text-2:     #cfdae5;
-  --tm-text-3:     #9fb0c0;
-  --tm-text-4:     #8b97a3;
-  --tm-text-5:     #6b7683;
-  --tm-text-6:     #5c6773;
-  --tm-ph:         #4d5764;
-  --tm-input-fg:   #e6eef6;
-  --tm-ok:         #3ddc84;
-  --tm-ok-press:   #34c173;
-  --tm-ok-text:    #07120c;
-  --tm-down:       #ff6b6b;
+  --tm-head-bg:    #ebebf0;
+  --tm-key-bg:     #ffffff;
+  --tm-key-press:  #ebebf0;
+  --tm-line:       #d2d2d7;
+  --tm-text:       #1d1d1f;
+  --tm-text-2:     #1d1d1f;
+  --tm-text-3:     #424245;
+  --tm-text-4:     #6e6e73;
+  --tm-text-5:     #86868b;
+  --tm-text-6:     #aeaeb2;
+  --tm-ph:         #aeaeb2;
+  --tm-input-fg:   #1d1d1f;
+  --tm-ok:         #1d1d1f;
+  --tm-ok-press:   #3a3a3c;
+  --tm-ok-text:    #ffffff;
+  --tm-down:       #ff3b30;
 }
 
 .page {
@@ -43,7 +43,7 @@ page {
   margin-right: var(--sp-2);
   background: var(--tm-text-5);
 }
-.dot.live { background: var(--tm-ok); box-shadow: 0 0 10rpx rgba(61, 220, 132, .7); }
+.dot.live { background: var(--tm-ok); box-shadow: 0 0 10rpx rgba(29, 29, 31, .25); }
 .dot.connecting { background: var(--c-warn); }
 .dot.down { background: var(--tm-down); }
 
@@ -65,10 +65,13 @@ page {
   color: var(--tm-text-3);
 }
 
+/* 终端输出区：Apple 风格下用「浅灰内嵌面 + 纯黑等宽字」，
+   而不是整块黑屏 —— 保持全站黑白灰统一 */
 .screen {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+  background: var(--c-surface);
 }
 .grid {
   display: inline-block;
@@ -84,7 +87,7 @@ page {
   white-space: nowrap;
 }
 .mono {
-  font-family: Consolas, "DejaVu Sans Mono", "Courier New", monospace;
+  font-family: "SF Mono", Consolas, "DejaVu Sans Mono", "Courier New", monospace;
   font-size: var(--fs-sm);
   line-height: 1.45;
   white-space: pre;
@@ -93,46 +96,54 @@ page {
 
 .keys {
   display: flex;
-  padding: 8rpx 12rpx;
-  border-top: 1rpx solid var(--tm-head-bg);
+  padding: 12rpx;
+  border-top: 1rpx solid var(--c-line-3);
+  background: var(--c-bg);
 }
+/* 功能键：白底 + 淡阴影的小圆角键 */
 .key {
   flex: 1;
   margin: 0 4rpx;
-  padding: 12rpx 0;
+  padding: 14rpx 0;
   text-align: center;
   font-size: var(--fs-sm);
   color: var(--tm-text-3);
   background: var(--tm-key-bg);
   border-radius: var(--r-md);
+  box-shadow: var(--shadow-card);
+  transition: background var(--dur-fast) var(--ease);
 }
-.key:active { background: var(--tm-key-press); }
+.key:active { background: var(--tm-key-press); box-shadow: none; }
 
 .bar {
   display: flex;
   align-items: center;
   padding: 12rpx 16rpx 20rpx;
-  border-top: 1rpx solid var(--tm-head-bg);
+  border-top: 1rpx solid var(--c-line-3);
+  background: var(--c-bg);
 }
 .inp {
   flex: 1;
-  height: 68rpx;
-  padding: 0 20rpx;
+  height: 72rpx;
+  padding: 0 24rpx;
   font-size: var(--fs-sm);
   color: var(--tm-input-fg);
   background: var(--tm-key-bg);
-  border-radius: var(--r-md);
-  font-family: Consolas, "Courier New", monospace;
+  border: 1rpx solid var(--c-line);
+  border-radius: var(--r-full);
+  font-family: "SF Mono", Consolas, "Courier New", monospace;
 }
 .ph { color: var(--tm-ph); }
 .go {
   margin-left: var(--sp-2);
-  padding: 0 28rpx;
-  height: 68rpx;
-  line-height: 68rpx;
+  padding: 0 32rpx;
+  height: 72rpx;
+  line-height: 72rpx;
   font-size: var(--fs-sm);
+  font-weight: 600;
   color: var(--tm-ok-text);
   background: var(--tm-ok);
-  border-radius: var(--r-md);
+  border-radius: var(--r-full);
+  transition: opacity var(--dur-fast) var(--ease);
 }
-.go:active { background: var(--tm-ok-press); }
+.go:active { opacity: 0.72; }

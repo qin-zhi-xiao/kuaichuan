@@ -1,10 +1,16 @@
 /* ============================================================
- * 全局样式
+ * 全局样式 —— 极简黑白灰 / Apple 风格
  * ------------------------------------------------------------
  * 令牌定义在 styles/tokens.wxss，必须第一个引入。
  * 布局只有一套骨架：.page（标签栏贴顶 + 内容区滚动）。
  * 不要再引入第二套整页居中骨架——历史上 .screen/.page 两套并存
  * 导致标签栏被一起垂直居中、卡片越往下越窄，已废弃。
+ *
+ * 视觉原则（仿 Apple）：
+ *   - 灰底 + 白卡分层，卡片不描边，只给一层极淡的阴影
+ *   - 按钮胶囊形；次级按钮用浅灰描边，不抢主次
+ *   - 分段控件是「灰槽 + 白色滑块」，不是三个描边方块
+ *   - 层级全靠字号与灰阶，不靠彩色
  * ============================================================ */
 @import "styles/tokens.wxss";
 
@@ -12,8 +18,9 @@ page {
   background: var(--c-bg);
   color: var(--c-text);
   font-size: var(--fs-base);
-  font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: -apple-system, "PingFang SC", "SF Pro Text", "Microsoft YaHei", sans-serif;
   box-sizing: border-box;
+  -webkit-font-smoothing: antialiased;
 }
 
 view, text, input, scroll-view, image {
@@ -74,45 +81,47 @@ view, text, input, scroll-view, image {
 }
 
 /* ============================================================
- * 文字
+ * 文字（Apple 排版：大标题收紧字距，说明文字放宽行高）
  * ============================================================ */
 .title-lg {
   font-size: var(--fs-2xl);
   font-weight: 600;
-  letter-spacing: 2rpx;
+  letter-spacing: -1rpx;
   text-align: center;
   color: var(--c-text);
 }
 .title-md {
   font-size: var(--fs-lg);
   font-weight: 600;
+  letter-spacing: -0.5rpx;
   color: var(--c-text);
 }
 .sub {
   font-size: var(--fs-sm);
   color: var(--c-text-3);
-  line-height: 1.5;
+  line-height: 1.55;
 }
 .mono {
-  font-family: Consolas, "SF Mono", "Menlo", monospace;
+  font-family: "SF Mono", Consolas, Menlo, monospace;
 }
 
-/* 分节标题 */
+/* 分节标题：Apple 设置页那种小号灰字分组头 */
 .sec-title {
   margin-top: var(--sp-7);
-  margin-bottom: var(--sp-1);
+  margin-bottom: var(--sp-2);
+  padding-left: var(--sp-2);
   font-size: var(--fs-sm);
   color: var(--c-text-4);
   letter-spacing: 1rpx;
 }
 
 /* ============================================================
- * 卡片
+ * 卡片（白面 + 淡阴影，不描边）
  * ============================================================ */
 .box {
   background: var(--c-surface);
-  border: 1rpx solid var(--c-line);
   border-radius: var(--r-lg);
+  box-shadow: var(--shadow-card);
   padding: var(--sp-6);
 }
 .box + .box { margin-top: var(--sp-4); }
@@ -123,25 +132,25 @@ view, text, input, scroll-view, image {
 .pick-card { padding: var(--sp-8) var(--sp-7); }
 
 /* ============================================================
- * 按钮
+ * 按钮（胶囊形）
  * ============================================================ */
 .btn-primary {
   background: var(--c-invert-bg);
   color: var(--c-invert-text);
-  border-radius: var(--r-md);
+  border-radius: var(--r-full);
   font-size: var(--fs-md);
   font-weight: 600;
   line-height: var(--h-btn);
   text-align: center;
-  transition: background var(--dur-fast) var(--ease);
+  transition: opacity var(--dur-fast) var(--ease);
 }
-.btn-primary:active { background: var(--c-invert-press); }
+.btn-primary:active { opacity: 0.72; }
 
 .btn-ghost {
   background: transparent;
   border: 1rpx solid var(--c-line-2);
   color: var(--c-text-2);
-  border-radius: var(--r-md);
+  border-radius: var(--r-full);
   font-size: var(--fs-base);
   line-height: calc(var(--h-btn) - 2rpx);
   text-align: center;
@@ -150,7 +159,7 @@ view, text, input, scroll-view, image {
 .btn-ghost:active { background: var(--c-surface-2); }
 
 /* ============================================================
- * 分段控件（shell 切换）
+ * 分段控件（shell 切换）：灰槽 + 白色滑块
  * ============================================================ */
 .seg {
   flex: 1;
@@ -158,20 +167,20 @@ view, text, input, scroll-view, image {
   font-size: var(--fs-sm);
   line-height: var(--h-btn-sm);
   color: var(--c-text-3);
-  border: 1rpx solid var(--c-line-2);
   border-radius: var(--r-sm);
-  margin-right: var(--sp-2);
+  margin-right: var(--sp-1);
+  transition: background var(--dur-fast) var(--ease);
 }
 .seg:last-child { margin-right: 0; }
 .seg-on {
-  background: var(--c-invert-bg);
-  color: var(--c-invert-text);
-  border-color: var(--c-invert-bg);
+  background: var(--c-surface);
+  color: var(--c-text);
   font-weight: 600;
+  box-shadow: var(--shadow-card);
 }
 
 /* ============================================================
- * 输入
+ * 输入（白底圆角，无描边；聚焦时用黑描边提示）
  * ============================================================ */
 .input {
   width: 100%;
@@ -183,7 +192,7 @@ view, text, input, scroll-view, image {
   font-size: var(--fs-base);
   transition: border-color var(--dur-fast) var(--ease);
 }
-.input-ph { color: var(--c-text-4); }
+.input-ph { color: var(--c-text-5); }
 
 /* ============================================================
  * 通用小元件
@@ -195,7 +204,7 @@ view, text, input, scroll-view, image {
 }
 .gap { margin-top: var(--sp-3); }
 
-/* 状态圆点 */
+/* 状态圆点：黑白灰体系里，「在线」是实心黑，「离线」是浅灰 */
 .dot {
   width: 12rpx;
   height: 12rpx;
@@ -206,15 +215,14 @@ view, text, input, scroll-view, image {
 .dot-on  { background: var(--c-accent); }
 .dot-off { background: var(--c-text-5); }
 
-/* 输出面板 / 代码块 */
+/* 输出面板 / 代码块：浅灰内嵌面 */
 .out {
   background: var(--c-inset);
-  border: 1rpx solid var(--c-line-3);
   border-radius: var(--r-md);
   padding: var(--sp-4);
   margin-top: var(--sp-3);
   color: var(--c-text-2);
-  font-family: Consolas, "SF Mono", monospace;
+  font-family: "SF Mono", Consolas, monospace;
   font-size: var(--fs-sm);
   line-height: 1.6;
   white-space: pre-wrap;

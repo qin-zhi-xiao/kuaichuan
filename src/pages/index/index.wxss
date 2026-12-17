@@ -11,7 +11,6 @@
   height: 64rpx;
   border-radius: var(--r-full);
   background: var(--c-surface-3);
-  border: 1rpx solid var(--c-line-2);
   color: var(--c-text-2);
   font-size: var(--fs-base);
   font-weight: 700;
@@ -30,7 +29,7 @@
   margin-top: var(--sp-1);
   padding: var(--sp-7) var(--sp-6);
   background: var(--c-surface);
-  border: 1rpx solid var(--c-line);
+  box-shadow: var(--shadow-card);
   border-radius: var(--r-xl);
 }
 .dev-name {
@@ -50,15 +49,16 @@
 .route-item {
   margin-top: var(--sp-2);
   padding: var(--sp-5) var(--sp-6);
-  border: 1rpx solid var(--c-line);
+  border: 2rpx solid transparent;
   border-radius: var(--r-lg);
   background: var(--c-surface);
+  box-shadow: var(--shadow-card);
   transition: border-color var(--dur-fast) var(--ease),
               background var(--dur-fast) var(--ease);
 }
 .route-item.on {
   border-color: var(--c-accent);
-  background: var(--c-accent-soft);
+  padding: calc(var(--sp-5) - 1rpx) calc(var(--sp-6) - 1rpx);
 }
 /* 不同网段：变暗且不响应点击（wxml 里 pickLan 也会再拦一次） */
 .route-item.off { opacity: 0.45; }

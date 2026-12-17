@@ -11,10 +11,10 @@
   ],
   "window": {
     "backgroundTextStyle": "dark",
-    "backgroundColor": "#0b0c0e",
-    "navigationBarBackgroundColor": "#0b0c0e",
-    "navigationBarTitleText": "快传",
-    "navigationBarTextStyle": "white"
+    "backgroundColor": "#f5f5f7",
+    "navigationBarBackgroundColor": "#ffffff",
+    "navigationBarTitleText": "云上蓬莱",
+    "navigationBarTextStyle": "black"
   },
   "style": "v2"
 }
