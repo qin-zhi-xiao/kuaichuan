@@ -1,130 +1,230 @@
+/* ============================================================
+ * 全局样式
+ * ------------------------------------------------------------
+ * 令牌定义在 styles/tokens.wxss，必须第一个引入。
+ * 布局只有一套骨架：.page（标签栏贴顶 + 内容区滚动）。
+ * 不要再引入第二套整页居中骨架——历史上 .screen/.page 两套并存
+ * 导致标签栏被一起垂直居中、卡片越往下越窄，已废弃。
+ * ============================================================ */
+@import "styles/tokens.wxss";
+
 page {
-  background: #0b0c0e;
-  color: #e8eaed;
-  font-size: 28rpx;
+  background: var(--c-bg);
+  color: var(--c-text);
+  font-size: var(--fs-base);
   font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
-}
-
-/* 全屏居中骨架 */
-.screen {
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 48rpx 40rpx;
   box-sizing: border-box;
 }
-/* 带顶部标签栏的页面：标签栏必须贴顶。
-   .screen 是 justify-content:center 的纵向 flex，第一个子元素 kctabs
-   会被一起垂直居中，跑到「今天如何开始」上面去。这里把它按顶对齐，
-   内容区自己撑开并居中。 */
-.screen.has-tabs {
-  justify-content: flex-start;
+
+view, text, input, scroll-view, image {
+  box-sizing: border-box;
+}
+
+/* ============================================================
+ * 布局骨架（唯一一套）
+ * ============================================================ */
+
+/* 页面根容器：纵向 flex，标签栏贴顶，内容区自己撑开 */
+.page {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--c-bg);
+}
+
+/* 顶部标签栏容器：固定高度，不参与压缩 */
+.page > .tabwrap {
+  flex: 0 0 auto;
+}
+
+/* 内容区：占满剩余高度，垂直居中内容，超长可滚动
+   用 stretch 而非 center：center 会让每个子元素按自身内容宽度收缩，
+   出现「越往下越窄」；stretch 让它们一律撑满，文字对齐由各元素自己管。
+   宽度不用 width:100% + padding（万一 box-sizing 没生效会溢出 2×padding），
+   改用 left/right 定位或 flex 撑满，padding 只影响内容不撑大盒子。 */
+.page > .inner {
+  flex: 1 1 auto;
+  min-width: 0;              /* 关键：允许 flex 子项收缩，否则滚动失效 */
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   align-items: stretch;
-  padding: 0;
-}
-.screen.has-tabs > .stack {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
   justify-content: center;
-  padding: 48rpx 40rpx;
-  box-sizing: border-box;
+  padding: var(--sp-9) var(--sp-8);
+  overflow-y: auto;
 }
-.stack { width: 100%; max-width: 560rpx; }
 
-.title-lg { font-size: 48rpx; font-weight: 600; letter-spacing: 2rpx; text-align: center; }
-.title-md { font-size: 34rpx; font-weight: 600; }
-.sub { font-size: 24rpx; color: #8b9199; }
-.mono { font-family: Consolas, "SF Mono", monospace; }
-
-/* 深色描边卡片 */
-.box {
-  background: #121418;
-  border: 1rpx solid #23272e;
-  border-radius: 16rpx;
-  padding: 26rpx;
-  box-sizing: border-box;
+/* 居中模式下内容不撑满的页面（如配置页），给内容一个最大宽度 */
+.stack {
+  width: 100%;
+  max-width: 560rpx;
+  margin: 0 auto;
 }
-.box + .box { margin-top: 20rpx; }
-.box-press:active { background: #171a1f; }
 
-/* 主按钮：浅色反白，不用彩色 */
-.btn-primary {
-  background: #e8eaed;
-  color: #0b0c0e;
-  border-radius: 12rpx;
-  font-size: 28rpx;
+/* 内容区变体：顶部对齐。用于内容较长、需要从顶部开始读的页面
+   （账号、智能体配置、电脑端说明），默认的垂直居中会把长内容顶出可视区。 */
+.page > .inner.top {
+  justify-content: flex-start;
+}
+
+/* 内容区里的次要按钮保持紧凑居中，不跟着拉满 */
+.page > .inner > .btn-ghost {
+  align-self: center;
+  min-width: 320rpx;
+}
+
+/* ============================================================
+ * 文字
+ * ============================================================ */
+.title-lg {
+  font-size: var(--fs-2xl);
   font-weight: 600;
-  line-height: 84rpx;
+  letter-spacing: 2rpx;
   text-align: center;
+  color: var(--c-text);
 }
-.btn-primary:active { background: #cfd3d8; }
+.title-md {
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  color: var(--c-text);
+}
+.sub {
+  font-size: var(--fs-sm);
+  color: var(--c-text-3);
+  line-height: 1.5;
+}
+.mono {
+  font-family: Consolas, "SF Mono", "Menlo", monospace;
+}
+
+/* 分节标题 */
+.sec-title {
+  margin-top: var(--sp-7);
+  margin-bottom: var(--sp-1);
+  font-size: var(--fs-sm);
+  color: var(--c-text-4);
+  letter-spacing: 1rpx;
+}
+
+/* ============================================================
+ * 卡片
+ * ============================================================ */
+.box {
+  background: var(--c-surface);
+  border: 1rpx solid var(--c-line);
+  border-radius: var(--r-lg);
+  padding: var(--sp-6);
+}
+.box + .box { margin-top: var(--sp-4); }
+.box-press { transition: background var(--dur-fast) var(--ease); }
+.box-press:active { background: var(--c-surface-2); }
+
+/* 可点选的大卡片：更大的内边距 */
+.pick-card { padding: var(--sp-8) var(--sp-7); }
+
+/* ============================================================
+ * 按钮
+ * ============================================================ */
+.btn-primary {
+  background: var(--c-invert-bg);
+  color: var(--c-invert-text);
+  border-radius: var(--r-md);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  line-height: var(--h-btn);
+  text-align: center;
+  transition: background var(--dur-fast) var(--ease);
+}
+.btn-primary:active { background: var(--c-invert-press); }
+
 .btn-ghost {
   background: transparent;
-  border: 1rpx solid #2c3138;
-  color: #c6cad0;
-  border-radius: 12rpx;
-  font-size: 26rpx;
-  line-height: 82rpx;
+  border: 1rpx solid var(--c-line-2);
+  color: var(--c-text-2);
+  border-radius: var(--r-md);
+  font-size: var(--fs-base);
+  line-height: calc(var(--h-btn) - 2rpx);
   text-align: center;
+  transition: background var(--dur-fast) var(--ease);
 }
-.btn-ghost:active { background: #171a1f; }
+.btn-ghost:active { background: var(--c-surface-2); }
 
-/* shell 切换分段控件 */
-.shell-row { margin-top: 16rpx; }
+/* ============================================================
+ * 分段控件（shell 切换）
+ * ============================================================ */
 .seg {
   flex: 1;
   text-align: center;
-  font-size: 24rpx;
-  line-height: 64rpx;
-  color: #8b9199;
-  border: 1rpx solid #2c3138;
-  border-radius: 10rpx;
-  margin-right: 10rpx;
+  font-size: var(--fs-sm);
+  line-height: var(--h-btn-sm);
+  color: var(--c-text-3);
+  border: 1rpx solid var(--c-line-2);
+  border-radius: var(--r-sm);
+  margin-right: var(--sp-2);
 }
 .seg:last-child { margin-right: 0; }
 .seg-on {
-  background: #e8eaed;
-  color: #0b0c0e;
-  border-color: #e8eaed;
+  background: var(--c-invert-bg);
+  color: var(--c-invert-text);
+  border-color: var(--c-invert-bg);
   font-weight: 600;
 }
 
+/* ============================================================
+ * 输入
+ * ============================================================ */
 .input {
   width: 100%;
-  box-sizing: border-box;
-  background: #0f1113;
-  border: 1rpx solid #23272e;
-  border-radius: 12rpx;
-  padding: 20rpx 22rpx;
-  color: #e8eaed;
-  font-size: 26rpx;
+  background: var(--c-surface);
+  border: 1rpx solid var(--c-line);
+  border-radius: var(--r-md);
+  padding: var(--sp-4) var(--sp-5);
+  color: var(--c-text);
+  font-size: var(--fs-base);
+  transition: border-color var(--dur-fast) var(--ease);
 }
-.input-ph { color: #5f656d; }
+.input-ph { color: var(--c-text-4); }
 
-.row { display: flex; align-items: center; justify-content: space-between; }
-.gap { margin-top: 18rpx; }
-.dot { width: 12rpx; height: 12rpx; border-radius: 50%; display: inline-block; margin-right: 10rpx; }
-.dot-on { background: #9aa0a6; }
-.dot-off { background: #3a3f46; }
+/* ============================================================
+ * 通用小元件
+ * ============================================================ */
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.gap { margin-top: var(--sp-3); }
 
+/* 状态圆点 */
+.dot {
+  width: 12rpx;
+  height: 12rpx;
+  border-radius: var(--r-full);
+  display: inline-block;
+  margin-right: var(--sp-2);
+}
+.dot-on  { background: var(--c-accent); }
+.dot-off { background: var(--c-text-5); }
+
+/* 输出面板 / 代码块 */
 .out {
-  background: #0d0f11;
-  border: 1rpx solid #1e2227;
-  border-radius: 12rpx;
-  padding: 20rpx;
-  margin-top: 16rpx;
-  color: #b9bec4;
-  font-family: Consolas, monospace;
-  font-size: 23rpx;
+  background: var(--c-inset);
+  border: 1rpx solid var(--c-line-3);
+  border-radius: var(--r-md);
+  padding: var(--sp-4);
+  margin-top: var(--sp-3);
+  color: var(--c-text-2);
+  font-family: Consolas, "SF Mono", monospace;
+  font-size: var(--fs-sm);
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-all;
 }
 
-.state-on { color: #c6cad0; }
-.state-off { color: #6b7178; }
-.err { color: #8b9199; }
+/* ============================================================
+ * 状态文字
+ * ============================================================ */
+.state-on  { color: var(--c-text-2); }
+.state-off { color: var(--c-text-4); }
+.err       { color: var(--c-danger); }
+.ok        { color: var(--c-accent); }

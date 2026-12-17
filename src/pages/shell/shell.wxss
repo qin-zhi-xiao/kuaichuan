@@ -1,46 +1,53 @@
-page { height: 100%; }
-.screen { min-height: 100vh; background: #0b0c0e; }
-.stack {
-  display: flex; flex-direction: column; justify-content: center;
-  min-height: 100vh; padding: 0 40rpx; box-sizing: border-box;
+/* ---------- 局部令牌：终端环境品牌色 ---------- */
+page {
+  --sh-git-bg:     #1f2b22;
+  --sh-git-fg:     #23d18b;
+  --sh-cmd-bg:     #10202e;
+  --sh-cmd-fg:     #3b8eea;
+  --sh-ps-bg:      #1a1f36;
+  --sh-ps-fg:      #7aa2f7;
+  --sh-desc:       #7d848c;
+  --sh-badge-fg:   #ffb4a2;
+  --sh-badge-line: #6b3a33;
 }
-.title-lg { font-size: 44rpx; font-weight: 600; color: #e8eaed; }
-.sub { font-size: 24rpx; color: #8b9199; }
 
-.shell-list { margin-top: 48rpx; }
+/* 布局走 app.wxss 的统一骨架（.page > .inner > .stack），
+   这里不再自定义 .screen / .stack —— 历史上这里有第三套骨架，已废弃统一。 */
+
+.shell-list { margin-top: var(--sp-9); }
 
 .shell-item {
   display: flex; align-items: center;
-  padding: 28rpx 24rpx; margin-bottom: 18rpx;
-  background: #121418; border: 1rpx solid #23272e; border-radius: 14rpx;
+  padding: 28rpx 24rpx; margin-bottom: var(--sp-3);
+  background: var(--c-surface); border: 1rpx solid var(--c-line); border-radius: 14rpx;
 }
-.shell-item:active { background: #171a1f; }
-.shell-on { border-color: #e8eaed; background: #171a1f; }
+.shell-item:active { background: var(--c-surface-2); }
+.shell-on { border-color: var(--c-text); background: var(--c-surface-2); }
 
 /* 左侧图标方块 */
 .shell-icon {
-  width: 76rpx; height: 76rpx; border-radius: 12rpx;
+  width: 76rpx; height: 76rpx; border-radius: var(--r-md);
   display: flex; align-items: center; justify-content: center;
   font-family: Consolas, "SF Mono", monospace; font-weight: 700;
-  font-size: 26rpx; margin-right: 24rpx; flex-shrink: 0;
+  font-size: var(--fs-base); margin-right: var(--sp-5); flex-shrink: 0;
 }
-.gitbash-icon { background: #1f2b22; color: #23d18b; }
-.cmd-icon { background: #10202e; color: #3b8eea; }
-.ps-icon { background: #1a1f36; color: #7aa2f7; }
+.gitbash-icon { background: var(--sh-git-bg); color: var(--sh-git-fg); }
+.cmd-icon { background: var(--sh-cmd-bg); color: var(--sh-cmd-fg); }
+.ps-icon { background: var(--sh-ps-bg); color: var(--sh-ps-fg); }
 
 .shell-text { flex: 1; }
-.shell-name { font-size: 30rpx; color: #e8eaed; font-weight: 600; }
-.shell-desc { font-size: 22rpx; color: #7d848c; margin-top: 6rpx; }
+.shell-name { font-size: 30rpx; color: var(--c-text); font-weight: 600; }
+.shell-desc { font-size: var(--fs-sm); color: var(--sh-desc); margin-top: var(--sp-1); }
 
-.shell-check { color: #e8eaed; font-size: 32rpx; }
+.shell-check { color: var(--c-text); font-size: var(--fs-lg); }
 /* 自动检测：本机没装的环境 */
 .shell-off { opacity: .45; }
 .shell-badge {
-  margin-left: 10rpx;
+  margin-left: var(--sp-2);
   padding: 0 8rpx;
-  font-size: 18rpx;
+  font-size: var(--fs-xs);
   line-height: 26rpx;
-  color: #ffb4a2;
-  border: 1rpx solid #6b3a33;
-  border-radius: 6rpx;
+  color: var(--sh-badge-fg);
+  border: 1rpx solid var(--sh-badge-line);
+  border-radius: var(--r-sm);
 }
