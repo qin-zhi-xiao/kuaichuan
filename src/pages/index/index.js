@@ -207,6 +207,9 @@ Page({
   },
 
   goAddDev: function () { this.setData({ stage: 'add', addMode: '', hint: '' }); },
+
+  // 电脑端说明页：第一次打开、手上还没有电脑的人从这里知道要下什么
+  goPc: function () { wx.navigateTo({ url: '/pages/pc/pc' }); },
   pickAddLan: function () { this.setData({ addMode: 'lan', hint: '' }); },
   pickAddCloud: function () { this.setData({ addMode: 'cloud', hint: '' }); },
 
@@ -258,11 +261,11 @@ Page({
     var net = require('../../utils/net.js');
     net.lanRequest('/screen', 'GET').then(function (d) {
       if (d && d.ok) { self.applyLanOnline(); return; }
-      self.setData({ hint: '配对码不对：看电脑端窗口上那 6 位配对码' });
+      self.setData({ hint: '配对码不对：抄电脑端控制台「配对码」那一串（不是 6 位确认码）' });
     }).catch(function (e) {
       var msg = String((e && e.message) || e || '');
       if (msg.indexOf('token mismatch') >= 0 || msg.indexOf('401') >= 0) {
-        self.setData({ hint: '配对码不对：看电脑端窗口上那 6 位配对码' });
+        self.setData({ hint: '配对码不对：抄电脑端控制台「配对码」那一串（不是 6 位确认码）' });
       } else {
         var h = net.getLanHost();
           // 地址是每台机器各填各的，这里明说是「你填的那个」，别让人以为是写死的
@@ -297,7 +300,10 @@ Page({
 
   onLanToken: function (e) {
     var net = require('../../utils/net.js');
-    net.setLanToken(e.detail.value);
+    var v = (e.detail.value || '').trim();
+    net.setLanToken(v);
+    // 手填的配对码就是这台电脑的码，同步成当前设备码，别让两份存储各说各话
+    if (v) { try { wx.setStorageSync('kc_device_code', v); } catch (err) {} }
     this.setData({ lanToken: e.detail.value });
     // 补了配对码且局域网已经通着，直接进主界面
     // 只保存，不自动进主界面
@@ -326,7 +332,7 @@ Page({
       });
       if (ok) {
         if (net.getLanToken()) self.tryEnterHome();
-        else self.setData({ hint: '已连上电脑，再填一下配对码（电脑端窗口上那个 6 位数字）' });
+        else self.setData({ hint: '已连上电脑，再填一下配对码（电脑端控制台「配对码」那一串）' });
       }
     }).catch(function (e) {
       self.setData({ dbg: 't3 err=' + (e && e.errMsg || e), lanTesting: false });
@@ -549,7 +555,7 @@ Page({
     var self = this;
     var code = (this.data.chosenCode || this.data.code || '').trim();
     if (!code && !this.data.mock) {
-      this.setData({ hint: '先填配对码（电脑端窗口里显示的 6 位数字）' });
+      this.setData({ hint: '先填配对码（电脑端控制台「配对码」那一串）' });
       return;
     }
     this.setData({ testing: true, hint: '正在给电脑发一条测试命令…' });
@@ -576,8 +582,13 @@ Page({
           if (list[i].deviceCode === code && list[i].lanIp) {
             var host = list[i].lanIp + ':' + (list[i].lanPort || 8765);
             net.setLanHost(host);
-            net.setLanToken(net.getLanToken() || code);
-            relay.cloudForget(); // 有局域网就别再走云端，省额度
+            // 认领成功 = 这个码就是当前电脑的码，令牌直接对齐（以前是 || code，
+            // 留着换码前的旧值，直连必 401 token mismatch）
+            net.setLanToken(code);
+            relay.setDeviceCode(code);
+            // 以前这里会 cloudForget() 把云端令牌丢掉「省额度」，代价是局域网一旦不通
+            // （exe 只监听 127.0.0.1、换了 WiFi、防火墙拦了）就彻底没有退路，
+            // 直接掉进云函数报错。现在保留令牌：run() 仍然局域网优先，失败自动回云端。
             break;
           }
         }

@@ -41,9 +41,10 @@
   <scroll-view class="msgs" scroll-y scroll-into-view="{{anchor}}" scroll-with-animation>
     <view class="msg" wx:for="{{messages}}" wx:key="id" id="{{item.id}}">
       <view class="bubble {{item.role === 'me' ? 'bubble-me' : 'bubble-ai'}}">{{item.text}}</view>
-      <!-- 从回复里抽出来的文件，做成小标签 -->
+      <!-- 从回复里抽出来的文件，点一下看内容 -->
       <view class="chips" wx:if="{{item.files && item.files.length}}">
-        <text class="chip" wx:for="{{item.files}}" wx:for-item="f" wx:key="*this">{{f}}</text>
+        <text class="chip" wx:for="{{item.files}}" wx:for-item="f" wx:key="*this"
+              data-path="{{f}}" bindtap="openFile">{{f}}</text>
       </view>
       <text class="msg-time" wx:if="{{item.time}}">{{item.time}}</text>
     </view>
@@ -93,5 +94,30 @@
         {{online ? '电脑上没扫到已知智能体' : '还没连上电脑'}}
       </view>
     </scroll-view>
+  </view>
+
+  <!-- 文件回看预览层 -->
+  <view class="fv-mask" wx:if="{{fileView}}" bindtap="closeFile"></view>
+  <view class="fv {{fileView ? 'fv-open' : ''}}" wx:if="{{fileView}}">
+    <view class="fv-head">
+      <view class="fv-title">
+        <text class="fv-name">{{fileView.name}}</text>
+        <text class="fv-path">{{fileView.path}}</text>
+      </view>
+      <text class="fv-close" bindtap="closeFile">✕</text>
+    </view>
+    <view class="fv-body">
+      <view class="fv-tip" wx:if="{{fileView.masked}}">含密钥字段已打码（__KC_MASKED__）</view>
+      <view class="fv-tip" wx:if="{{fileView.truncated}}">内容过长，已截断前 200KB</view>
+      <view class="fv-loading" wx:if="{{fileView.loading}}">读取中…</view>
+      <view class="fv-error" wx:if="{{fileView.error}}">{{fileView.error}}</view>
+      <scroll-view class="fv-code" scroll-y wx:if="{{fileView.content}}">
+        <text>{{fileView.content}}</text>
+      </scroll-view>
+    </view>
+    <view class="fv-foot">
+      <view class="fv-copy" bindtap="copyFile">复制全文</view>
+      <view class="fv-done" bindtap="closeFile">关闭</view>
+    </view>
   </view>
 </view>

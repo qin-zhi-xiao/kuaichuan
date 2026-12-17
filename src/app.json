@@ -6,7 +6,8 @@
     "pages/terminal/terminal",
     "pages/agent/agent",
     "pages/account/account",
-    "pages/agentcfg/agentcfg"
+    "pages/agentcfg/agentcfg",
+    "pages/pc/pc"
   ],
   "window": {
     "backgroundTextStyle": "dark",

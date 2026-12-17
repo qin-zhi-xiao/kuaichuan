@@ -107,6 +107,17 @@
 
     <view class="btn-primary" style="margin-top:28rpx" bindtap="goAddDev">添加设备</view>
 
+    <!-- 电脑端：第一次打开的人手上没有电脑可连，先让他们知道要下什么、怎么跑 -->
+    <view class="box box-press" style="margin-top:16rpx" bindtap="goPc">
+      <view class="row">
+        <text class="title-md">电脑端程序</text>
+        <text class="sub">kuaichuan.exe ›</text>
+      </view>
+      <view class="sub" style="margin-top:8rpx;font-size:22rpx">
+        第一次用先看这里：从哪下载、怎么双击、配对码在哪看
+      </view>
+    </view>
+
 
     <!-- 已发现的局域网设备：点它直接进这台电脑 -->
     <view class="box box-press" wx:if="{{lanOk}}" style="margin-top:24rpx" bindtap="enterLanDevice">

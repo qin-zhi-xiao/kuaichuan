@@ -19,11 +19,16 @@ function setLanHost(h) {
 }
 function getLanToken() {
   var t = wx.getStorageSync(KEYS.lanToken) || '';
-  if (t) return t;
-  // 没单独填令牌就退回配对码：电脑端 exe 的 device code 就是配对码本身
+  // 令牌和配对码是同一个东西的两份存储：电脑端 exe 的 --code 就是它。
+  // 配对码换过之后 kc_lan_token 会留旧值（曾经只写不改），直连就会 401 token mismatch，
+  // 所以这里以 kc_device_code（认领/连接时写入的最新事实）为准纠偏。
   var code = '';
   try { code = wx.getStorageSync('kc_device_code') || ''; } catch (e) {}
-  return code;
+  if (code && code !== t) {
+    wx.setStorageSync(KEYS.lanToken, code);
+    return code;
+  }
+  return t || code;
 }
 function setLanToken(t) {
   wx.setStorageSync(KEYS.lanToken, t || '');

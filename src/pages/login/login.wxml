@@ -20,6 +20,7 @@
       <view class="login-tip">适合以后用 App 端</view>
 
       <view class="lg-lan" bindtap="lanOnly">云端连不上？直接连电脑（局域网）→</view>
+      <view class="lg-lan" style="margin-top:14rpx;color:#6b7178" bindtap="goPc">电脑端程序在哪下载？›</view>
     </view>
   </block>
 

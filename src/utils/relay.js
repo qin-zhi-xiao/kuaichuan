@@ -120,6 +120,8 @@ function call(action, payload) {
   // 有云端会话令牌就走中继直连（不经过云函数，也不需要登录态）
   if (CLOUD_BASE && cloudToken()) return cloudHttp(action, payload);
   if (!wx.cloud || !wx.cloud.callFunction) {
+    // 没有云函数能力时，只要配了中继域名就直连（跨账号副本、教育版别的 appid 都走这条）
+    if (CLOUD_BASE) return cloudHttp(action, payload);
     return Promise.reject(new Error('当前环境没有 wx.cloud.callFunction'));
   }
   var data = { action: action };
@@ -153,6 +155,11 @@ function call(action, payload) {
       data.token = r.token;
       return once();
     });
+  }).catch(function (err) {
+    // 云函数这条线彻底不通（别的 appid 用不了这个云环境、环境欠费、函数没部署）
+    // 时，改走中继域名直连：只要手机端已经用配对码认领拿到会话令牌，就照样能控机。
+    if (!CLOUD_BASE || !cloudToken()) throw err;
+    return cloudHttp(action, payload).catch(function () { throw err; });
   });
 }
 
@@ -433,6 +440,9 @@ function cloudProbe() {
 module.exports = {
   cloudClaim: cloudClaim,
   cloudHttp: cloudHttp,
+  // 漏过导出：index.js 认领后要用它拉设备列表拿局域网地址，
+  // terminal.js 的云端终端读写也全靠它 —— 没导出就是「relay.call is not a function」
+  call: call,
   cloudToken: cloudToken,
   cloudForget: cloudForget,
   termSend: termSend,

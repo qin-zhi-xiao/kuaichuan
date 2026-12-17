@@ -29,6 +29,11 @@ Page({
     wx.reLaunch({ url: '/pages/index/index' });
   },
 
+  // 不给登录也让人知道电脑端在哪：第一次打开的人往往就卡在这一页
+  goPc: function () {
+    wx.navigateTo({ url: '/pages/pc/pc' });
+  },
+
   // 微信一键登录
   wechatLogin: function () {
     var self = this;

@@ -204,7 +204,43 @@ Page({
     anchor: 'end',
     ptyOn: false,
     ptyHint: '',
-    pending: null
+    pending: null,
+    fileView: null
+  },
+
+  // ---- 文件回看：点 chip 拉文件内容 ----
+  openFile: function (e) {
+    var path = e.currentTarget.dataset.path || '';
+    if (!path) return;
+    var self = this;
+    this.setData({ fileView: { name: path.split(/[\\/]/).pop(), path: path, content: '', loading: true, error: '', truncated: false } });
+    net.lanRequest('/file_read', 'POST', { path: path }).then(function (r) {
+      if (!r || !r.ok) throw new Error((r && r.error) || '读取失败');
+      self.setData({ fileView: {
+        name: r.name || path.split(/[\\/]/).pop(),
+        path: path,
+        content: r.content || '',
+        loading: false,
+        error: '',
+        truncated: !!r.truncated,
+        masked: !!r.masked
+      } });
+    }).catch(function (err) {
+      var v = self.data.fileView || {};
+      v.loading = false;
+      v.error = (err && err.message) || '读取失败';
+      self.setData({ fileView: v });
+    });
+  },
+
+  closeFile: function () { this.setData({ fileView: null }); },
+
+  copyFile: function () {
+    var v = this.data.fileView;
+    if (!v || !v.content) return;
+    wx.setClipboardData({ data: v.content, success: function () {
+      wx.showToast({ title: '已复制全文', icon: 'none' });
+    } });
   },
 
   onLoad: function (options) {
