@@ -42,6 +42,17 @@
     },
     {
       "type": "dir",
+      "name": "styles",
+      "parent": ""
+    },
+    {
+      "type": "file",
+      "name": "styles/tokens.wxss",
+      "parent": "styles",
+      "remark": "设计令牌，app.wxss 用 @import 引入，必须随 app.wxss 一起推送"
+    },
+    {
+      "type": "dir",
       "name": "utils",
       "parent": ""
     },
@@ -79,6 +90,12 @@
       "type": "file",
       "name": "utils/user.js",
       "parent": "utils"
+    },
+    {
+      "type": "file",
+      "name": "utils/ptyview.js",
+      "parent": "utils",
+      "remark": "PTY 视图（暂无引用，保留）"
     },
     {
       "type": "file",
@@ -249,6 +266,36 @@
       "type": "file",
       "name": "components/kctabs/kctabs.wxss",
       "parent": "components/kctabs"
+    },
+    {
+      "type": "dir",
+      "name": "pages/pc",
+      "parent": "pages"
+    },
+    {
+      "type": "dir",
+      "name": "pages/pc/img",
+      "parent": "pages/pc"
+    },
+    {
+      "type": "file",
+      "name": "pages/pc/pc.js",
+      "parent": "pages/pc"
+    },
+    {
+      "type": "file",
+      "name": "pages/pc/pc.json",
+      "parent": "pages/pc"
+    },
+    {
+      "type": "file",
+      "name": "pages/pc/pc.wxml",
+      "parent": "pages/pc"
+    },
+    {
+      "type": "file",
+      "name": "pages/pc/pc.wxss",
+      "parent": "pages/pc"
     }
   ]
 }

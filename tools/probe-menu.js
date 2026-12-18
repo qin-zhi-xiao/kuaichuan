@@ -30,20 +30,44 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     return r.result.result.value;
   };
 
+  const TARGET = process.argv[2] || 'app.json';
   const row = await js(`JSON.stringify((function(){
     var rows = [].slice.call(document.querySelectorAll('.file-tree-container *')).filter(function(x){
-      return (x.innerText||'').trim() === 'app.json';
-    }).map(function(x){ var r = x.getBoundingClientRect(); return {x:Math.round(r.x+r.width/2), y:Math.round(r.y+r.height/2), h:Math.round(r.height)}; })
+      return (x.innerText||'').trim().split(String.fromCharCode(10))[0].trim() === ${JSON.stringify(TARGET)};
+    }).map(function(x){ var r = x.getBoundingClientRect(); return {x:Math.round(r.x+r.width/2), y:Math.round(r.y+r.height/2), h:Math.round(r.height), w:Math.round(r.width)}; })
+      .filter(function(o){ return o.w > 0 && o.h > 0 && o.h < 40; })
       .sort(function(a,b){ return b.h - a.h; });
     return rows[0] || null;
   })())`);
-  console.log('app.json 行: ' + row);
+  console.log(TARGET + ' 行: ' + row);
   const r = JSON.parse(row);
   if (!r) { console.log('找不到'); ws.close(); process.exit(1); }
 
-  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: r.x, y: r.y });
-  await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: r.x, y: r.y, button: 'right', clickCount: 1 });
-  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: r.x, y: r.y, button: 'right', clickCount: 1 });
+  // 先把这一行滚到可视区中间，否则右键点在视口外，菜单不会弹
+  await js(`(function(){
+    var c=document.querySelector('.file-tree-container');
+    var el=[].slice.call(c.querySelectorAll('div')).find(function(e){
+      return ((e.innerText||'').trim().split(String.fromCharCode(10))[0]||'').trim()===${JSON.stringify(TARGET)}
+             && e.getBoundingClientRect().height<40;});
+    if(el) el.scrollIntoView({block:'center'});
+    return 'ok';
+  })()`);
+  await sleep(800);
+  const r2 = JSON.parse(await js(`JSON.stringify((function(){
+    var c=document.querySelector('.file-tree-container');
+    var el=[].slice.call(c.querySelectorAll('div')).find(function(e){
+      return ((e.innerText||'').trim().split(String.fromCharCode(10))[0]||'').trim()===${JSON.stringify(TARGET)}
+             && e.getBoundingClientRect().height<40;});
+    if(!el) return null;
+    var b=el.getBoundingClientRect();
+    return {x:Math.round(b.x+b.width/2), y:Math.round(b.y+b.height/2)};
+  })())`));
+  console.log('滚动后行: ' + JSON.stringify(r2));
+  if (!r2) { ws.close(); process.exit(1); }
+
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: r2.x, y: r2.y });
+  await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: r2.x, y: r2.y, button: 'right', clickCount: 1 });
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: r2.x, y: r2.y, button: 'right', clickCount: 1 });
   await sleep(1500);
 
   // 菜单里出现的新项
@@ -53,6 +77,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       /删除|新建|重命名|复制|下载|格式化/.test(t);
   }).map(function(x){ var b=x.getBoundingClientRect(); return {t:(x.innerText||'').trim().slice(0,20), x:Math.round(b.x+b.width/2), y:Math.round(b.y+b.height/2)}; }).slice(0,12))`);
   console.log('右键菜单候选: ' + menu);
+
+  const shot = await send('Page.captureScreenshot', { format: 'png' });
+  require('fs').writeFileSync('_menu.png', Buffer.from(shot.result.data, 'base64'));
+  console.log('截图 _menu.png');
 
   ws.close();
   process.exit(0);
