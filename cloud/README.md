@@ -87,6 +87,20 @@ tcb cloudrun deploy -e functional-smelt-d7ez3dy225874ca --service-name relay \
 > 本机本次只完成到「候选包 + 文档 + 本地测试」；线上建表、环境变量与服务部署需按上面步骤执行，
 > 未完成前线上仍是旧 `KC_STORE=mem` 形态，贸然切换会让设备归属记录归零。
 
+### 2026-12-26 部署尝试记录（重要）
+
+- 线上流量一直在 `relay-010`（12/21，旧 `KC_STORE=mem` 版，100%）；新版本部署失败**不会切流**，链路不受影响。
+- `relay-011`（12/25 23:05）、`relay-012`（12/26 00:13）、`relay-013` 用的是同一份托管版源码。
+  011 / 012 都已 `deploy_failed`，启动日志：「绑定数据库初始化失败，已停止启动：绑定服务暂不可用」，
+  即 `bindings.js` 的 `HostedBindings.call()` 里 `app.rdb().rpc('kc_binding_v1',...)` 返回 error 或空 data。
+- PG 侧一切正常：`kc_private.bindings` 表在、`check` 返回 `{"version":1}`、`service_role` 有 EXECUTE、0 行数据。
+  服务的 `InternalAccess=close`、EnvParams 只有 `KC_DEV_SECRET` / `KC_SESS_SECRET`，
+  嫌疑在**云托管容器拿不到 SDK 托管身份 / 内网访问**，或 SDK 调用角色不是 `service_role`
+  （函数 ACL 只放行 `service_role` 与 owner，anon / authenticated 被 REVOKE）。
+- 已加详细错误打印（`index.js` 的 init catch、`bindings.js` 的 RPC 失败日志），下一版启动日志会给出 SDK 具体错误。
+- 排查方向：开 `InternalAccess=open` / 注入云开发凭据，或改用 `KC_DATABASE_URL` 直连 PG（需 `VpcConf`）。
+  **不要**为绕过而把 `kc_binding_v1` 的 EXECUTE 放开给 anon / authenticated——那是刻意收紧的权限模型。
+
 ## 网关鉴权
 
 电脑端 `gw_call()` 的每个请求都带 `Authorization: Bearer <API Key>`，
