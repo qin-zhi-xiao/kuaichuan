@@ -77,7 +77,13 @@ class HostedBindings {
 
   async call(operation, args) {
     const {data, error} = await this.client.rpc('kc_binding_v1', {operation, args});
-    if (error || !data || typeof data !== 'object') throw new Error('绑定服务暂不可用');
+    if (error || !data || typeof data !== 'object') {
+      // 云托管容器没有交互式终端，只能靠启动日志定位托管身份 / RPC 权限问题
+      const reason = error && (error.message || error.msg || error.code) || JSON.stringify(error || {});
+      console.error('[kuaichuan-relay] 绑定服务 RPC 失败：' + reason +
+        ' data=' + JSON.stringify(data === undefined ? null : data));
+      throw new Error('绑定服务暂不可用');
+    }
     return data;
   }
 
