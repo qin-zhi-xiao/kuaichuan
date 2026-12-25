@@ -22,6 +22,8 @@ function load() {
   return s;
 }
 
+var link = require('../../utils/link.js');
+
 function newSid() {
   return 's' + Date.now().toString(36) + Math.floor(Math.random() * 100).toString(36);
 }
@@ -52,7 +54,19 @@ Component({
       }
       var key = t.type + ':' + t.id;
       if (this.data.active === key) return;
-      wx.redirectTo({ url: this.urlOf(t) });
+      var url = this.urlOf(t);
+      // 切到终端/Agent 标签也走统一门禁：离线别进死页面。
+      // 页内互切（active 已经是 terminal:/agent:）用 4 秒缓存，不会每次都真探。
+      link.check(true).then(function (st) {
+        if (st.online) { wx.redirectTo({ url: url }); return; }
+        wx.showToast({
+          title: st.reason || '电脑不在线，先启动 kuaichuan.exe',
+          icon: 'none',
+          duration: 2500
+        });
+      }).catch(function () {
+        wx.showToast({ title: '连不上电脑，请检查网络', icon: 'none' });
+      });
     },
     addTab: function () {
       // 不再弹 actionSheet 直接建窗口：进「新建窗口」页当面选
@@ -60,6 +74,8 @@ Component({
       wx.redirectTo({ url: '/pages/index/index?new=1' });
     },
     closeTab: function (e) {
+      var self = this;
+      if (this.closing) return;
       var id = e.currentTarget.dataset.id;
       var all = load();
       var gone = null;
@@ -67,24 +83,31 @@ Component({
       for (var i = 0; i < all.length; i++) {
         if (all[i].id === id) gone = all[i];
       }
-      // 关标签顺手通知电脑端把那条 shell 也关掉，别让进程在后台一直挂着。
-      // 失败无所谓：电脑端下次重启自然会清掉。
+      // 电脑确认关闭后再删标签；失败保留标签，方便用户重试。
+      var closing = Promise.resolve();
       if (gone && gone.type === 'terminal' && id !== 'main') {
-        try {
-          var net = require('../../utils/net.js');
-          net.lanRequest('/session_close', 'POST', { sid: id }).catch(function () {});
-        } catch (err) {}
+        var net = require('../../utils/net.js');
+        var relay = require('../../utils/relay.js');
+        closing = net.pick().then(function (mode) {
+          if (mode === 'lan') return net.lanRequest('/session_close', 'POST', { sid: id });
+          return relay.termOperation('close', id);
+        });
       }
+      this.closing = true;
+      return closing.then(function () {
       // 允许全关。以前这里 `if (!s.length) s = defaults();`，删光就自动塞回
       // 「终端 + Agent」两个标签，看起来像删不掉。现在关完只剩「状态」。
       wx.setStorageSync(KEY, s);
       try { wx.removeStorageSync('kc_tlog_' + id); } catch (err) {}
-      this.setData({ sessions: s });
-      var cur = this.data.active;
+      self.setData({ sessions: s });
+      var cur = self.data.active;
       if (cur.indexOf(':') >= 0 && cur.split(':')[1] === id) {
         // 关掉的是当前窗口：还有别的就切过去，没有了就回状态页
-        wx.redirectTo({ url: s.length ? this.urlOf(s[0]) : '/pages/index/index' });
+        wx.redirectTo({ url: s.length ? self.urlOf(s[0]) : '/pages/index/index' });
       }
+      }).catch(function (err) {
+        wx.showToast({ title: '关闭未完成：' + (err.message || err), icon: 'none', duration: 3000 });
+      }).then(function () { self.closing = false; });
     }
   }
 });

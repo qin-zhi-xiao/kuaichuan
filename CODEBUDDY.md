@@ -35,7 +35,7 @@ pages/agent / agentcfg  ─┘        │
 | `cloud/kuaichuan-fn/` | 小程序侧云函数（登录、会话、设备、命令） |
 | `cloud/kuaichuan-relay/` | HTTP 网关中继云函数（重点） |
 | `cloud/README.md` | **云函数部署、环境变量、鉴权、接口一览** |
-| `dist/` | 本机运行用 exe（423,424 字节，v1.5.0）、`启动快传.bat`（局域网模式） |
+| `dist/` | 本机运行用 exe（534,016 字节，v1.6.0-rc.11）、`启动快传.bat`（局域网模式）；`dist/candidate-1.6.0-rc.11/` 为候选打包产物（不入库） |
 | `releases/` | 分发 exe / zip / 启动脚本（只放行正式分发文件，密钥与日志一律忽略） |
 | `docs/` | 项目报告 / 需求方案 / 云开发打通记录 / 开发记录 |
 | `tools/` | CDP 自动化脚本（`push.js` 上传体验版、`rel-*.js` 发 release），大量截图 |
@@ -96,23 +96,36 @@ cd pc; cargo build --release        # 产物 pc/target/release/kuaichuan.exe
   v1.3.0 起随源码入库的旧 API Key 已替换为 `REMOVED-ROTATED-20261116` 占位符，
   并已 force push 到远端。重写前的完整历史备份在 `工作区/快传-backup-20261117.bundle`。
   GitHub 可能短暂缓存旧 SHA 直链，彻底清除需联系 GitHub Support 跑 GC。
-- 2026-11-17 起版本号统一为 **1.5.0**，tag `v1.5.0` 对应正式发布构建（423,424 字节）。
+- **2026-12-26 起工作区版本号统一为 1.6.0-rc.11**；`tag v1.5.0` 是上一正式发布（历史）。
 - HEAD 用 `git log -1` 看，别信文档里写死的 hash。
 
-## 版本号（2026-11-17 已统一为 1.5.0）
+## 版本号（2026-12-26 已统一为 1.6.0-rc.11）
 
-README / `pc/src/main.rs` `VERSION` / `pc/Cargo.toml` / `cloud/kuaichuan-fn/package.json` /
-`cloud/kuaichuan-relay/package.json` 全部为 **1.5.0**，tag `v1.5.0`。
+`pc/Cargo.toml`（`pc/src/main.rs` 的 `VERSION` 用 `env!("CARGO_PKG_VERSION)` 取它）、
+`cloud/kuaichuan-fn/package.json`、`cloud/kuaichuan-relay/package.json` 与 `package-lock.json`
+全部为 **1.6.0-rc.11**；README 与 `releases/` 产物同步。
 
-> 改源码版本号后必须重新 `cargo build --release` 并更新 `releases/` 产物，
-> 否则又会出现「源码 1.5.0、exe 报旧版」的不一致。
+> 改源码版本号后必须重新 `cargo build --release` 并更新 `releases/` 产物与 zip 包，
+> 否则又会出现「源码版本号、exe 报旧版」的不一致。
+
+## v1.6.0-rc.11 增量（2026-12-26 收尾）
+
+- 电脑端 Rust 拆出 `terminal_sessions.rs` / `native_console.rs` / `console_lifetime.rs` 等模块，多会话 + SSE 增量帧。
+- **Ctrl+C 中断**：ConPTY 不支持原生 Ctrl+C（`AttachConsole` 报 ERROR_ACCESS_DENIED、管道里 0x03 无效），
+  改为 `terminal_sessions::interrupt_foreground()` 枚举并终止该会话 shell 的子进程树，
+  让 shell 回到提示符；对 cmd/powershell 里的外部命令有效，shell 内建 cmdlet 仍无法中断。
+  相关两个 Rust 测试已去掉 `#[ignore]`，`cargo test --release` 24 项通过。
+- 中继同时支持直连 PG 与云托管 RPC（`cloud/kuaichuan-relay/bindings.js` + `bindings.sql`），
+  部署细节见 `cloud/README.md`。
+- `tools/test-*.cjs` 为 Node 端验收脚本（`node --test tools/test-*.cjs`）。
 
 ## 下一步（按优先级）
 
 1. canvas 渲染终端，解决无颜色 / 滚动卡顿
 2. 轮询 600ms → 300ms，压缩延迟
-3. `Ctrl+C` 透传
+3. `Ctrl+C` 透传（外部命令已解决，shell 内建长任务仍待办）
 4. 局域网直连走 UDP 广播自动发现，省掉手动填 IP
+5. 托管版中继上线：`bindings.sql` 建表/RPC、环境变量配置（见 `cloud/README.md`）
 
 ## 文档索引
 

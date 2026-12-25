@@ -705,7 +705,9 @@ async function findUser(query) {
       return { ok: true };
     }
     if (a === 'term_push') {
-      const doc = { deviceCode: event.deviceCode || '', seq: Number(event.seq) || 0, text: event.text || '', createdAt: Date.now() };
+      const sid = String(event.sid || 'main');
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(sid)) return { ok: false, error: 'invalid sid' };
+      const doc = { deviceCode: event.deviceCode || '', sid, running: event.running !== false, seq: Number(event.seq) || 0, text: event.text || '', createdAt: Date.now() };
       await db('POST', '/collections/term_out_4759588622381809665/documents', { data: [doc] });
       return { ok: true };
     }
@@ -714,22 +716,43 @@ async function findUser(query) {
       const meT = await currentUser();
       const denyT = await assertDeviceOwner(event.deviceCode || '', meT);
       if (denyT) return { ok: false, error: denyT };
-      const doc = { deviceCode: event.deviceCode || '', data: event.data || '', status: 'pending', createdAt: Date.now() };
+      const sid = String(event.sid || 'main');
+      const op = event.op || 'input';
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(sid)) return { ok: false, error: 'invalid sid' };
+      if (!['input', 'open', 'close', 'shell', 'restart'].includes(op)) return { ok: false, error: 'invalid terminal operation' };
+      if (op === 'close' && sid === 'main') return { ok: false, error: '不能关闭 main' };
+      if (op === 'shell' && !['gitbash', 'cmd', 'powershell'].includes(event.shell)) return { ok: false, error: 'invalid shell' };
+      if (sid !== 'main' || op !== 'input') {
+        const r = await db('GET', '/collections/' + DEV + '/documents?query=' + encodeURIComponent(JSON.stringify({ deviceCode: event.deviceCode })) + '&limit=1');
+        if (!r.list || !r.list[0] || r.list[0].sessionProtocol !== 1) return { ok: false, error: '请先升级电脑端以支持独立终端' };
+      }
+      const doc = { deviceCode: event.deviceCode || '', sid, op, shell: event.shell || '', data: event.data || '', status: 'pending', createdAt: Date.now() };
       const r = await db('POST', '/collections/term_in_4759588622381809665/documents', { data: [doc] });
       return { ok: true, id: (r.insertedIds && r.insertedIds[0]) || '' };
     }
     if (a === 'term_read') {
+      const deny = await assertDeviceOwner(event.deviceCode || '', await currentUser());
+      if (deny) return { ok: false, error: deny };
+      const sid = String(event.sid || 'main');
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(sid)) return { ok: false, error: 'invalid sid' };
       const from = Number(event.from) || 0;
-      const q = encodeURIComponent(JSON.stringify({ seq: { $gt: from } }));
+      const q = encodeURIComponent(JSON.stringify({ seq: { $gt: from }, deviceCode: event.deviceCode, sid }));
       // 每帧都是「整屏快照」，只取最新一帧，不要把多帧拼起来
       const r = await db('GET', '/collections/term_out_4759588622381809665/documents?query=' + q + '&limit=20&order=' + encodeURIComponent('[{"field":"seq","direction":"desc"}]'));
       const list = r.list || [];
-      if (!list.length) return { ok: true, text: '', seq: from, count: 0 };
+      if (!list.length) return { ok: true, sessionProtocol: 1, text: '', seq: from, count: 0 };
       const d = list[0];
       let sv = d.seq;
       if (sv && typeof sv === 'object') sv = sv.$numberLong !== undefined ? sv.$numberLong : sv.$numberInt;
       const n = Number(sv);
-      return { ok: true, text: d.text || '', seq: isNaN(n) ? from : n, count: 1 };
+      return { ok: true, sessionProtocol: 1, running: d.running !== false, text: d.text || '', seq: isNaN(n) ? from : n, count: 1 };
+    }
+    if (a === 'term_result') {
+      if (!event.id) return { ok: false, error: 'missing id' };
+      const item = await db('GET', '/collections/term_in_4759588622381809665/documents/' + encodeURIComponent(event.id));
+      const deny = await assertDeviceOwner(item.deviceCode || '', await currentUser());
+      if (deny) return { ok: false, error: deny };
+      return { ok: true, status: item.status || 'missing', error: item.error || '' };
     }
     if (a === 'term_shell_set') {
       const code = event.deviceCode;

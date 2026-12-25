@@ -6,10 +6,10 @@
     <block wx:if="{{!editing}}">
       <view class="row">
         <text class="title-lg" style="font-size:var(--sp-7)">智能体配置</text>
-        <text class="sub" style="font-size:var(--fs-xs)">改完即生效</text>
+        <text class="sub" style="font-size:var(--fs-xs)">生效方式取决于智能体</text>
       </view>
       <view class="sub" style="font-size:var(--fs-xs);margin-top:var(--sp-1)">
-        通过局域网直连电脑读写。密钥类字段会打码，保存时自动还原。
+        自动选择直连或云端中转。密钥类字段会打码，保存前备份原文件。
       </view>
 
       <view wx:if="{{loading}}" class="sub" style="text-align:center;margin-top:var(--sp-8)">读取中…</view>
@@ -45,7 +45,8 @@
         </text>
       </view>
 
-      <textarea class="cfg-editor" value="{{editContent}}" bindinput="onEdit"
+      <view wx:if="{{editTruncated}}" class="sub">内容过长，仅供预览；请在电脑端编辑。</view>
+      <textarea class="cfg-editor" value="{{editContent}}" bindinput="onEdit" disabled="{{editTruncated}}"
                 maxlength="-1" auto-height="{{false}}" show-confirm-bar="{{false}}"/>
 
       <view class="row" style="margin-top:var(--sp-3)">

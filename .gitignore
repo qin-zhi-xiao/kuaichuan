@@ -69,6 +69,7 @@ releases/*
 !releases/kuaichuan-v*.exe
 # 构建产物由 releases/ 提供，dist 里的不进版本库
 dist/kuaichuan.exe
+dist/candidate-*/
 
 # 本地备份与 AI 工作区数据（保留在本机，不进公开仓库）
 *.bak
@@ -89,6 +90,17 @@ dist/*.lnk
 
 dist/.device-secret
 dist/.device-token
+# ---- 2026-12-26 本机素材与调试产物（保留在本机，不进公开仓库）----
+chk/
+成片/
+tools/kcaudio/
+tools/kcvideo/
+tools/*.exe
+tools/*.pdb
+tools/*.bmp
+tools/*.orig
+@AutomationLog.txt
+
 # ---- 2026-12-04 起 ----
 # 运行时产物（不该进版本库）
 dist/*.out

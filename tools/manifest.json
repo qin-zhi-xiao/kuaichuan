@@ -78,6 +78,12 @@
     },
     {
       "type": "file",
+      "name": "utils/link.js",
+      "parent": "utils",
+      "remark": "统一链路判定：首页/shell/agent/terminal 共用，必须随页面一起推送"
+    },
+    {
+      "type": "file",
       "name": "utils/relay.js",
       "parent": "utils"
     },

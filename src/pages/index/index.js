@@ -1,5 +1,6 @@
 var relay = require('../../utils/relay.js');
 var net = require('../../utils/net.js');
+var link = require('../../utils/link.js');
 
 var SETUP_KEY = 'kc_setup_done';
 
@@ -41,7 +42,7 @@ Page({
     // 局域网直连模式：不登录、不碰云，只用 net.js 直连电脑
     lanOnly: false,
     // 构建标记：手机上看到的这行字就是「现在跑的是哪一版」
-    build: '1.16.7'
+    build: '1.16.8'
   },
 
   onLoad: function (options) {
@@ -55,7 +56,7 @@ Page({
     if (lanOnly) this.setData({ lanOnly: true, userInitials: '局', userLabel: '局域网' });
     else this.loginUser();
     var code = relay.getDeviceCode();
-    var done = wx.getStorageSync(SETUP_KEY) === true;
+    this._restoreDevice = wx.getStorageSync(SETUP_KEY) === true && !!code;
     var savedShell = wx.getStorageSync('kc_shell') || 'gitbash';
     var savedLabel = { gitbash: 'Git Bash', cmd: 'CMD', powershell: 'PowerShell' }[savedShell] || savedShell;
     var pick = !!(options && options.new);
@@ -75,7 +76,6 @@ Page({
     });
     this.loadSessions();
     this.loadLan();
-    if (!lanOnly) this.refresh();
     this.startWatch();
     // 存过地址就试着连一次；连上才自动进主界面，连不上就老实待在配置页
     var netmod = require('../../utils/net.js');
@@ -95,10 +95,36 @@ Page({
     this.setData({ sessions: s });
   },
 
+  // 进终端/智能体前的统一门禁：真探一次链路，离线就不放进去看死页面。
+  // link.check(true) 会局域网真探 /ping，不通再回退云端查心跳，和终端/agent 页
+  // 自己用的是同一套判定，杜绝「首页说连着、进去说没连」。
+  enterGuard: function (go) {
+    var self = this;
+    link.check(true).then(function (st) {
+      if (st.online) { go(); return; }
+      var why = st.reason || '电脑当前不在线';
+      wx.showModal({
+        title: '连不上电脑',
+        content: why + '。请先启动电脑上的 kuaichuan.exe（网关模式），确认配对码后重试。',
+        confirmText: '去配置',
+        cancelText: '知道了',
+        success: function (r) {
+          if (r.confirm) self.setData({ stage: 'setup', addMode: '', pickMode: false });
+        }
+      });
+    }).catch(function () {
+      // 判定本身出错也当离线处理，别让人进死页面
+      wx.showToast({ title: '连不上电脑，请检查网络', icon: 'none' });
+    });
+  },
+
   openSession: function (e) {
     var id = e.currentTarget.dataset.id;
     var type = e.currentTarget.dataset.type || 'terminal';
-    wx.redirectTo({ url: '/pages/' + type + '/' + type + '?sid=' + id });
+    var self = this;
+    this.enterGuard(function () {
+      wx.redirectTo({ url: '/pages/' + type + '/' + type + '?sid=' + id });
+    });
   },
 
   backHome: function () {
@@ -118,11 +144,17 @@ Page({
     };
     s.push(item);
     wx.setStorageSync('kc_sessions', s);
-    wx.redirectTo({ url: '/pages/' + type + '/' + type + '?sid=' + item.id });
+    var self = this;
+    this.enterGuard(function () {
+      wx.redirectTo({ url: '/pages/' + type + '/' + type + '?sid=' + item.id });
+    });
   },
 
   // 选终端前先过「选择终端环境」（那页会问电脑端 /info 自动检测本机装了哪些 shell）
-  pickNewTerminal: function () { wx.navigateTo({ url: '/pages/shell/shell' }); },
+  pickNewTerminal: function () {
+    var self = this;
+    this.enterGuard(function () { wx.navigateTo({ url: '/pages/shell/shell' }); });
+  },
   pickNewAgent: function () { this.newWindow('agent'); },
 
   // ---- 已连上的电脑卡片：展开选链路 ----
@@ -149,6 +181,7 @@ Page({
   },
 
   onUnload: function () {
+    this._refreshId = (this._refreshId || 0) + 1;
     net.stopLanWatch();
   },
 
@@ -172,7 +205,9 @@ Page({
         return;
       }
       self.setData({ lanOk: ok });
-      // 探通只更新列表状态；进不进由用户在配置页点设备决定
+      // 探通只更新列表状态；进不进由用户在配置页点设备决定。
+      // 在线圆点也要跟着变：局域网断了、云端又没接上就该灭。
+      self.syncOnline();
     });
     net.startLanWatch(5000);
   },
@@ -184,8 +219,7 @@ Page({
       this.loadLan();
     } else {
       this.loginUser();
-      if (this.data.stage === 'home') this.refresh();
-      else this.loadMyDevices();
+      if (this.data.stage !== 'add') this.refresh();
       this.loadLan(); // 配置连接页要能看到局域网里的那台电脑
     }
     // 从 shell 选择页返回时同步显示
@@ -194,16 +228,25 @@ Page({
     if (saved !== this.data.shell || label !== this.data.shellLabel) {
       this.setData({ shell: saved, shellLabel: label });
     }
+    // 从终端/Agent 页返回：链路可能断过，重新真判一次，别抱着旧状态
+    if (this.data.stage === 'home') this.syncOnline();
   },
 
-  // 「配置连接」页要显示的：我名下已经配过的电脑
-  loadMyDevices: function () {
+  // 统一的「在不在线」出口：四个页面共用 link.check，别再各判各的。
+  // 只改 online / connectedName，不动 stage —— 配没配过电脑由设备列表决定。
+  syncOnline: function (force) {
     var self = this;
-    relay.listDevices().then(function (list) {
-      self.setData({ myDevices: list || [] });
-    }).catch(function () {
-      self.setData({ myDevices: [] });
-    });
+    var code = relay.getDeviceCode();
+    link.check(!!force).then(function (st) {
+      if (code !== relay.getDeviceCode()) return;
+      if (!self.data.online && !st.online) {
+        // 两边都离线也要把假信号清掉（比如断网后回来）
+        return;
+      }
+      var patch = { online: !!st.online };
+      if (st.online && st.name) patch.connectedName = st.name;
+      self.setData(patch);
+    }).catch(function () {});
   },
 
   goAddDev: function () { this.setData({ stage: 'add', addMode: '', hint: '' }); },
@@ -234,20 +277,18 @@ Page({
       lanOk: ok,
       route: route,
       routeLabel: route === 'lan' ? '局域网直连' : '云端中转',
-      // 局域网通了就是「发现电脑」了，把上一次留下的「没发现电脑」抹掉
-      online: ok ? true : this.data.online,
       hint: (ok && this.data.hint === '没发现电脑') ? '' : this.data.hint
     });
+    // online 不再由「配置里有地址」决定 —— 那是假在线。统一交给 link.check 真探。
+    this.syncOnline();
     // 缓存里的 lanOk 可能是上一次的；这里真探一次，探通了立刻按「在线」显示
     if (net.getLanHost()) {
       var self = this;
       net.probeLan().then(function (alive) {
         var st = { lanOk: !!alive };
-        if (alive) {
-          st.online = true;
-          if (self.data.hint === '没发现电脑') st.hint = '';
-        }
+        if (alive && self.data.hint === '没发现电脑') st.hint = '';
         self.setData(st);
+        self.syncOnline();
       }).catch(function () {});
     }
   },
@@ -259,7 +300,9 @@ Page({
   tryEnterHome: function () {
     var self = this;
     var net = require('../../utils/net.js');
+    var code = relay.getDeviceCode();
     net.lanRequest('/screen', 'GET').then(function (d) {
+      if (code !== relay.getDeviceCode()) return;
       if (d && d.ok) { self.applyLanOnline(); return; }
       self.setData({ hint: '配对码不对：抄电脑端控制台「配对码」那一串（不是 6 位确认码）' });
     }).catch(function (e) {
@@ -277,7 +320,6 @@ Page({
   applyLanOnline: function () {    // 探通就进主界面：配置页里手填地址后，只要连上就立刻切换，避免卡在配置页。
     var patch = {
       lanOk: true,
-      online: true,
       route: 'lan',
       routeLabel: '局域网直连',
       dbg: 'apply ok stage=' + this.data.stage
@@ -289,6 +331,7 @@ Page({
     }
     if (this.data.hint === '没发现电脑') patch.hint = '';
     this.setData(patch);
+    this.syncOnline(true);
     if (patch.stage) this.loadSessions();
   },
 
@@ -340,50 +383,62 @@ Page({
   },
   refresh: function () {
     var self = this;
-    var user = require('../../utils/user.js');
-    relay.listDevices().then(function (list) {
-      var chosen = self.data.chosenCode || relay.getDeviceCode();
+    if (this.data.lanOnly) return;
+    var id = this._refreshId = (this._refreshId || 0) + 1;
+    var chosen = relay.getDeviceCode();
+    var session = relay.cloudToken();
+    if (!chosen && self.data.chosenCode && self.data.stage === 'home') {
+      self.setData({ stage:'setup', chosenCode:'', code:'', online:false, connectedName:'',
+        devices:[], myDevices:[], lanOk:false, lanAuto:false, lanHost:'', lanToken:'' });
+    }
+    function current() {
+      return self._refreshId === id && chosen === relay.getDeviceCode() &&
+        session === relay.cloudToken() && self.data.stage !== 'add';
+    }
+    function uncertain() {
+      if (!current()) return;
+      self.setData({ online: !!self.data.lanOk, hint: '暂时无法核实设备归属，已保留配对信息，请稍后刷新' });
+    }
+    return relay.listDevices().then(function (list) {
+      if (!current()) return;
       var hit = null;
       for (var i = 0; i < list.length; i++) if (list[i].deviceCode === chosen) hit = list[i];
 
-      // 曾经连上、现在名下没有它了 = 被解绑（或被别的账号接手）。
-      // 光看列表是「0 台」不够，本地还存着配对码和局域网地址，
-      // 不清掉的话首页照样显示在线、照样能直连——解绑等于没生效。
-      if (!hit && chosen && self.data.stage === 'home') {
-        try {
-          wx.removeStorageSync('kc_device_code');
-          net.setLanHost('');
-          net.setLanToken('');
-        } catch (e) {}
-        self.setData({
-          stage: 'setup',
-          online: false,
-          connectedName: '',
-          agentCount: 0,
-          chosenCode: '',
-          code: '',
-          lanOk: false,
-          lanAuto: false,
-          hint: '这台电脑已经解绑了，重新用配对码接入'
+      // A partial list is not proof of revocation. Only a signed session's
+      // explicit revocation response may remove a saved pairing.
+      if (!hit && chosen && session) {
+        return relay.bindingStatus(chosen).then(function (status) {
+          if (!current()) return;
+          if (status !== 'revoked') return uncertain();
+          if (!relay.forgetReleased(chosen, session)) return;
+          self._restoreDevice = false;
+          self.setData({
+            stage: 'setup', online: false, connectedName: '', agentCount: 0,
+            chosenCode: '', code: '', confirmCode: '', devices: list, myDevices: list,
+            lanOk: false, lanAuto: false, lanHost: '', lanToken: '',
+            hint: '原绑定已解除，请重新配对'
+          });
         });
-        return;
       }
-
-      // 局域网已经连通时，云端列表空也不能说「没发现电脑」——
-      // 电脑明明就在同一 WiFi 里，只是没走云端登记。
       var byLan = !!self.data.lanOk;
+      if (hit && session && self._restoreDevice && self.data.stage === 'setup') {
+        self.setData({ stage: 'home', chosenCode: chosen, code: chosen });
+        self._restoreDevice = false;
+      }
       self.setData({
-        devices: list,
-        online: !!hit || byLan,
+        devices: list, myDevices: list,
         connectedName: hit ? (hit.name || hit.deviceCode) : '',
         agentCount: (hit && hit.agents) ? hit.agents.length : 0,
         hint: (list.length || byLan) ? '' : '没发现电脑'
       });
+      // 云端列表命中只说明「数据库有这条记录」，不代表电脑此刻在线。
+      // 在线状态统一走 link.check（真探 /ping + 心跳新鲜度）。
+      self.syncOnline(true);
       // 顺手试一下能不能直连局域网，通了就自动配上，不用用户填地址
-      self.autoLan(list);
+      if (hit && !self._configuring) self.autoLan([hit]);
       // 名下没有电脑时，看看云端有没有「等着认领」的：有就自动接上
       if (!list.length && !self._autoClaiming) self.autoClaim();
-    });
+    }).catch(uncertain);
   },
 
   // 自动认领：云端把「未归属 + 有确认码」的电脑下发给已登录账号，
@@ -405,7 +460,7 @@ Page({
         relay.setDeviceCode(code);
         relay.setMock(false);
         self.setData({
-          chosenCode: code, code: code, online: true,
+          chosenCode: code, code: code,
           connectedName: d.name || code, mock: false,
           hint: '已自动接入：' + (d.name || code)
         });
@@ -518,9 +573,15 @@ Page({
     var name = e.currentTarget.dataset.name || code;
     relay.setDeviceCode(code);
     relay.setMock(false);
-    this.setData({ chosenCode: code, code: code, online: true, connectedName: name, mock: false });
+    this.setData({ chosenCode: code, code: code, connectedName: name, mock: false });
 
-    // 直接绑定到当前账号并进主页；联网校验交给后台，不挡路
+    // 已归属的设备复用有效会话，不把“选中”当作一次新认领。
+    if (relay.cloudToken() && this.data.myDevices.some(function (d) { return d.deviceCode === code && d.mine; })) {
+      this._configuring = false;
+      wx.setStorageSync(SETUP_KEY, true);
+      this.setData({ stage: 'home', hint: '' });
+      return this.refresh();
+    }
     wx.showLoading({ title: '正在连接…' });
     var user = require('../../utils/user.js');
     var bindWhy = '';
@@ -544,7 +605,6 @@ Page({
   onCode: function (e) {
     var v = (e.detail.value || '').trim();
     this.setData({ code: v, chosenCode: v });
-    relay.setDeviceCode(v);
   },
 
   onConfirmCode: function (e) {
@@ -559,7 +619,6 @@ Page({
       return;
     }
     this.setData({ testing: true, hint: '正在给电脑发一条测试命令…' });
-    if (code) relay.setDeviceCode(code);
 
     // 模拟模式：直接成功
     if (self.data.mock) {
@@ -574,6 +633,7 @@ Page({
     // 带 confirmCode：设备还没归属时云端靠它判断「这人手里有确认码」，否则会死锁
     // 云端中继直连：先用配对码换会话令牌，再发一条 echo 让电脑回话
     relay.cloudClaim(code, this.data.confirmCode || '').then(function () {
+      relay.setDeviceCode(code);
       // 认领成功后顺手把电脑自报的局域网地址捞回来：下一轮直接在同一个 WiFi 里跑，
       // 不用再让人手打 192.168.x.x（exe 的网关心跳里本来就带着 lanIp/lanPort）。
       return relay.call('devices').then(function (d) {
@@ -628,10 +688,12 @@ Page({
           self.setData({
             testing: false,
             stage: 'home',
-            online: true,
             connectedName: self.data.connectedName || ('电脑 ' + code),
             hint: bound ? '' : ('已连上，但没绑到账号：' + bindWhy)
           });
+          // echo 通过只证明「那一刻通」，进主页后再真判一次，
+          // 让在线状态和终端页看到的是同一份事实。
+          self.syncOnline(true);
         });
       } else if (r.status === 'error' || r.status === 'timeout' || tries > 25) {
         clearInterval(timer);
@@ -661,6 +723,7 @@ Page({
   reconfigure: function () {
     // 用户在改配置：先别让「探通就回主界面」把人立刻弹回去
     this._configuring = true;
+    this._restoreDevice = false;
     wx.removeStorageSync(SETUP_KEY);
     try {
       wx.removeStorageSync('kc_lan_host');
@@ -670,14 +733,23 @@ Page({
     this.refresh();
   },
 
-  goTerminal: function () { wx.navigateTo({ url: '/pages/terminal/terminal' }); },
-  goAgent: function () { wx.navigateTo({ url: '/pages/agent/agent' }); },
+  goTerminal: function () {
+    var self = this;
+    this.enterGuard(function () { wx.navigateTo({ url: '/pages/terminal/terminal' }); });
+  },
+  goAgent: function () {
+    var self = this;
+    this.enterGuard(function () { wx.navigateTo({ url: '/pages/agent/agent' }); });
+  },
   // 终端：直接进真流式终端页（SSE）。
   // 原来的 shell 选择页要经云端 term_shell_set，云端挂了就「切换失败」，
   // 局域网模式下没意义，先绕过去，默认 Git Bash。
   openPicker: function () { this.setData({ pickMode: true }); },
 
-  goShell: function () { wx.navigateTo({ url: '/pages/terminal/terminal' }); },
+  goShell: function () {
+    var self = this;
+    this.enterGuard(function () { wx.navigateTo({ url: '/pages/terminal/terminal' }); });
+  },
 
 
 

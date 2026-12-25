@@ -39,7 +39,7 @@ function getJson(path) {
     });
   }
 
-  ws.on('message', raw => {
+  ws.addEventListener('message', ({data: raw}) => {
     let m; try { m = JSON.parse(raw); } catch (e) { return; }
     if (m.id && pending.has(m.id)) {
       const p = pending.get(m.id); pending.delete(m.id);
@@ -48,10 +48,10 @@ function getJson(path) {
     }
   });
 
-  ws.on('open', async () => {
+  ws.addEventListener('open', async () => {
     try {
       await call('DOM.enable');
-      const doc = await call('DOM.getDocument', { depth: -1, pierce: true });
+      const doc = await call('DOM.getDocument', { depth: 0 });
       const found = await call('DOM.querySelector', { nodeId: doc.root.nodeId, selector });
       if (!found || !found.nodeId) throw new Error('页面上没有匹配的 input: ' + selector);
       await call('DOM.setFileInputFiles', { files: [filePath], nodeId: found.nodeId });
@@ -65,5 +65,5 @@ function getJson(path) {
     }
   });
 
-  ws.on('error', e => { console.error('WS ERR ' + e.message); process.exit(4); });
+  ws.addEventListener('error', e => { console.error('WS ERR ' + e.message); process.exit(4); });
 })();

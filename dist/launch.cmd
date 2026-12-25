@@ -21,7 +21,7 @@ if not exist "%EXE%" goto noexe
 set PROBE=$c=New-Object Net.Sockets.TcpClient; try{$c.Connect('127.0.0.1',%PORT%);exit 0}catch{exit 1}
 powershell -NoProfile -Command "%PROBE%" >nul 2>&1
 if errorlevel 1 goto spawn
-goto open
+goto reopen
 :spawn
 start "" "%EXE%" %MODE% --port %PORT% --code %CODE%
 set /a N=0
@@ -29,13 +29,24 @@ set /a N=0
 set /a N+=1
 ping -n 2 127.0.0.1 >nul
 powershell -NoProfile -Command "%PROBE%" >nul 2>&1
-if not errorlevel 1 goto open
+if not errorlevel 1 goto spawned
 if %N% lss 40 goto wait
 echo Startup timeout. Open http://127.0.0.1:%PORT%/?t=%CODE%
 pause
 exit /b 1
-:open
-start "" "http://127.0.0.1:%PORT%/?t=%CODE%"
+:spawned
+rem 首次启动：控制台窗口已由 kuaichuan.exe 用 --app 模式打开（无标签页），
+rem 脚本这里不再重复开，否则会出现两个窗口。
+exit /b 0
+:reopen
+rem 进程已在后台跑、只是窗口被关了：脚本补开一个 --app 无标签窗口。
+rem 用 --app 应用窗口模式，和 exe 自己开的是同一种窗口，不会再多出带标签页的窗口。
+set "URL=http://127.0.0.1:%PORT%/?t=%CODE%"
+set "BR="
+if exist "%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe" set "BR=%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"
+if exist "%ProgramFiles%\Microsoft\Edge\Application\msedge.exe" set "BR=%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"
+if exist "%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe" set "BR=%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"
+if defined BR (start "" "%BR%" --app="%URL%" --window-size=1180,860 --window-position=90,60 --no-first-run --no-default-browser-check) else (start "" "%URL%")
 exit /b 0
 :noexe
 echo kuaichuan.exe not found

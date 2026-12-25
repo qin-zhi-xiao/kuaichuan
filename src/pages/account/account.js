@@ -43,6 +43,8 @@ Page({
     // 云端已经把设备整理好了（含 mine / agents / online），直接用
     relay.listDevices().then(function (list) {
       self.setData({ devices: list || [] });
+    }).catch(function () {
+      self.setData({ hint: '暂时无法刷新设备，请稍后重试' });
     });
   },
 
@@ -140,7 +142,7 @@ Page({
           return;
         }
         wx.showLoading({ title: '绑定中…' });
-        relay.deviceClaim(code, cc).then(function () {
+        relay.claimDevice(code, cc).then(function () {
           wx.hideLoading();
           wx.showToast({ title: '已绑定', icon: 'success' });
           self.reloadDevices();
@@ -163,6 +165,7 @@ Page({
       success: function (r) {
         if (!r.confirm) return;
         relay.deviceRemove(code).then(function () {
+          self.setData({ devices: self.data.devices.filter(function (d) { return d.deviceCode !== code; }) });
           wx.showToast({ title: '已解绑', icon: 'success' });
           self.reloadDevices();
         }).catch(function (err) {

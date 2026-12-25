@@ -1,5 +1,6 @@
 var net = require('../../utils/net.js');
 var relay = require('../../utils/relay.js');
+var link = require('../../utils/link.js');
 
 // 真终端：直连电脑端 exe 的 ConPTY。
 //   /screen  → 首屏快照（整屏 + 光标）
@@ -161,31 +162,62 @@ Page({
 
   onUnload: function () {
     this.alive = false;
+    this.epoch = (this.epoch || 0) + 1;
     this.closeStream();
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    if (this.rtimer) { clearTimeout(this.rtimer); this.rtimer = null; }
   },
 
   // ---------------- 连接 ----------------
+  // 走全应用统一的链路判定：局域网不通就回退云端，不再因为「填了地址但连不上」
+  // 就直接判死刑。以前首页看云端列表说在线、这里看地址在就直连，两套标准打架。
   connect: function () {
     var self = this;
-    var base = net.lanBase();
-    if (!base) {
-      // 没有局域网地址，但有云端令牌 → 走云端中继（轮询 term_read，比 SSE 钝但能用）
-      if (relay.cloudToken && relay.cloudToken()) { this.cloudMode = true; this.connectCloud(); return; }
-      this.setData({ conn: 'down', note: '先在首页添加设备（局域网直连或云端）' });
-      return;
-    }
-    this.base = base;
+    this.closeStream();
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    var epoch = this.epoch = (this.epoch || 0) + 1;
     this.setData({ conn: 'connecting', note: '' });
+    link.check(true).then(function (st) {
+      if (!self.alive || self.epoch !== epoch) return;
+      if (!st.online) {
+        self.cloudMode = false;
+        self.setData({ conn: 'down', note: st.reason || '连不上电脑' });
+        return;
+      }
+      if (st.mode === 'lan') {
+        self.cloudMode = false;
+        self.connectLan();
+        return;
+      }
+      self.cloudMode = true;
+      self.connectCloud();
+    }).catch(function (e) {
+      if (!self.alive || self.epoch !== epoch) return;
+      self.setData({ conn: 'down', note: '判定失败：' + ((e && e.message) || e) });
+    });
+  },
 
-    net.lanRequest('/screen', 'GET').then(function (d) {
-      if (!self.alive) return;
+  connectLan: function () {
+    var self = this;
+    var epoch = this.epoch;
+    this.base = net.lanBase();
+    net.lanRequest('/screen?sid=' + encodeURIComponent(this.data.sid), 'GET').then(function (d) {
+      if (!self.alive || self.epoch !== epoch) return;
+      if (d.sessionProtocol !== 1) throw new Error('请先升级电脑端以支持独立终端');
       self.lastSeq = (d && d.seq) || 0;
       self.paint(screen0(d));
-      self.setData({ conn: 'live' });
+      self.setData({ conn: 'live', note: '' });
       self.openStream(self.lastSeq);
+      self.showRunning(d);
     }).catch(function (e) {
-      if (!self.alive) return;
+      if (!self.alive || self.epoch !== epoch) return;
+      // 判定说局域网在线、真连却失败（防火墙、exe 重启），回落云端再试一次
+      if (relay.cloudToken && relay.cloudToken()) {
+        self.cloudMode = true;
+        self.setData({ note: '直连失败，已切云端中转' });
+        self.connectCloud();
+        return;
+      }
       self.setData({ conn: 'down', note: '连不上电脑：' + ((e && e.message) || e) });
     });
   },
@@ -193,33 +225,39 @@ Page({
   // ---------------- 云端终端（中继轮询） ----------------
   connectCloud: function () {
     var self = this;
+    var epoch = this.epoch;
     this.cloudBuf = '';
     this.cloudSeq = 0;
     this.setData({ conn: 'connecting', note: '云端中继' });
     var tick = function () {
-      if (!self.alive || !self.cloudMode) return;
-      relay.call('term_read', { deviceCode: relay.getDeviceCode(), from: self.cloudSeq }).then(function (r) {
-        if (!self.alive) return;
+      if (!self.alive || !self.cloudMode || self.epoch !== epoch) return;
+      relay.call('term_read', { deviceCode: relay.getDeviceCode(), sid: self.data.sid, from: self.cloudSeq }).then(function (r) {
+        if (!self.alive || self.epoch !== epoch) return;
+        if (r.sessionProtocol !== 1) throw new Error('请先升级云端中继以支持独立终端');
         var txt = (r && r.text) || '';
         if (txt) {
           self.cloudSeq = (r && r.seq) || self.cloudSeq;
           self.paintCloud(txt);
         }
-        self.setData({ conn: 'live', note: '' });
+        self.showRunning(r);
         self.timer = setTimeout(tick, 300);
       }).catch(function (e) {
-        if (!self.alive) return;
+        if (!self.alive || self.epoch !== epoch) return;
         self.setData({ conn: 'down', note: '云端读不到：' + ((e && e.message) || e) });
         self.timer = setTimeout(tick, 1500);
       });
     };
-    tick();
+    relay.termOperation('open', this.data.sid).then(function () {
+      if (self.alive && self.epoch === epoch) tick();
+    }).catch(function (e) {
+      if (self.alive && self.epoch === epoch) self.setData({ conn: 'down', note: e.message || '终端启动失败' });
+    });
   },
 
   // 云端推的也是整屏快照（term_push 里就是 take_if_dirty 的结果），
   // 所以直接替换、不要往上叠 —— 叠了画面会一屏一屏往下重复。
   paintCloud: function (txt) {
-    this.cloudBuf = String(txt).slice(-16000);
+    this.cloudBuf = String(txt);
     this.paint(this.cloudBuf);
   },
 
@@ -227,17 +265,36 @@ Page({
     this.closeStream();
     this.connect();
   },
+  restart: function () {
+    var self = this;
+    wx.showModal({
+      title: '重启当前终端？',
+      content: '当前窗口中运行的程序会结束，其他终端不受影响。',
+      success: function (r) {
+        if (!r.confirm) return;
+        var work = self.cloudMode ? relay.termOperation('restart', self.data.sid) :
+          net.lanRequest('/session_restart', 'POST', { sid: self.data.sid });
+        work.then(function () { if (self.alive) self.reconnect(); }).catch(function (e) {
+          if (self.alive) self.setData({ note: '重启失败：' + e.message });
+        });
+      }
+    });
+  },
 
   closeStream: function () {
     if (this.task) {
-      try { if (typeof this.task.abort === 'function') this.task.abort(); } catch (e) {}
+      var task = this.task;
       this.task = null;
+      try { if (typeof task.abort === 'function') task.abort(); } catch (e) {}
     }
   },
 
   openStream: function (since) {
     var self = this;
-    var url = this.base + '/events?since=' + (since || 0);
+    var url = this.base + '/events?sid=' + encodeURIComponent(this.data.sid) + '&since=' + (since || 0);
+    var epoch = this.epoch;
+    this.rx = '';
+    this.tail = null;
     var task = null;
     try {
       task = wx.request({
@@ -247,7 +304,7 @@ Page({
         timeout: 600000,
         header: { 'X-KC-Token': net.getLanToken() },
         complete: function () {
-          if (!self.alive) return;
+          if (!self.alive || self.epoch !== epoch || self.task !== task) return;
           self.task = null;
           self.setData({ conn: 'down', note: '连接断了，正在重连…' });
           self.scheduleReconnect();
@@ -260,6 +317,7 @@ Page({
     }
 
     if (!task || typeof task.onChunkReceived !== 'function') {
+      if (task && task.abort) task.abort();
       // 基础库太老：退化成轮询 /screen（手感差，但画面是对的）
       this.setData({ conn: 'live', note: '基础库不支持流式，已切轮询模式' });
       this.pollLoop();
@@ -267,7 +325,9 @@ Page({
     }
 
     this.task = task;
-    task.onChunkReceived(function (res) { self.onChunk(res && res.data); });
+    task.onChunkReceived(function (res) {
+      if (self.task === task && self.epoch === epoch) self.onChunk(res && res.data);
+    });
     this.setData({ conn: 'live', note: '' });
   },
 
@@ -285,16 +345,18 @@ Page({
   // 老基础库的兜底：每 300ms 拉一次快照
   pollLoop: function () {
     var self = this;
+    var epoch = this.epoch;
     if (!this.alive) return;
-    net.lanRequest('/screen', 'GET').then(function (d) {
-      if (!self.alive) return;
+    net.lanRequest('/screen?sid=' + encodeURIComponent(this.data.sid), 'GET').then(function (d) {
+      if (!self.alive || self.epoch !== epoch) return;
       if (d && d.seq && d.seq !== self.lastSeq) {
         self.lastSeq = d.seq;
         self.paint(screen0(d));
       }
+      self.showRunning(d);
       self.timer = setTimeout(function () { self.pollLoop(); }, 300);
     }).catch(function () {
-      if (!self.alive) return;
+      if (!self.alive || self.epoch !== epoch) return;
       self.setData({ conn: 'down', note: '轮询失败，重试中…' });
       self.timer = setTimeout(function () { self.pollLoop(); }, 1000);
     });
@@ -333,6 +395,14 @@ Page({
     if (id) this.lastSeq = id;
     else if (obj.seq) this.lastSeq = obj.seq;
     if (typeof obj.screen === 'string') this.paint(obj.screen);
+    this.showRunning(obj);
+  },
+  showRunning: function (frame) {
+    if (frame && typeof frame.running === 'boolean') this.processExited = !frame.running;
+    this.setData({
+      conn: this.processExited ? 'down' : 'live',
+      note: this.processExited ? '终端进程已退出，可重启此窗口' : ''
+    });
   },
 
   // 攒到下一帧再画，输出猛的时候省一半 setData
@@ -391,9 +461,9 @@ Page({
 
   write: function (text) {
     if (this.cloudMode) {
-      return relay.call('term_send', { deviceCode: relay.getDeviceCode(), data: text });
+      return relay.termOperation('input', this.data.sid, { data: text });
     }
-    return net.lanRequest('/input', 'POST', { text: text });
+    return net.lanRequest('/input', 'POST', { text: text, sid: this.data.sid });
   }
 });
 

@@ -13,6 +13,12 @@ set EXE=%~dp0kuaichuan.exe
 if not exist "%EXE%" set EXE=%~dp0kuaichuan-v1.5.0.exe
 if not exist "%EXE%" goto noexe
 
+rem 先探端口：进程已在后台跑、只是窗口被关了，就直接补开窗，
+rem 不要再 start exe（端口占用会让它立刻退出，窗口还是不开）。
+set PROBE=$c=New-Object Net.Sockets.TcpClient; try{$c.Connect('127.0.0.1',%PORT%);exit 0}catch{exit 1}
+powershell -NoProfile -Command "%PROBE%" >nul 2>&1
+if not errorlevel 1 goto reopen
+
 echo.
 echo   快传 · 正在连接云端网关…
 echo   配对码 %CODE%
@@ -24,12 +30,22 @@ set /a N=0
 ping -n 2 127.0.0.1 >nul
 set /a N+=1
 powershell -NoProfile -Command "if((Test-NetConnection -ComputerName 127.0.0.1 -Port %PORT% -WarningAction SilentlyContinue).TcpTestSucceeded){exit 0}else{exit 1}" >nul 2>&1
-if not errorlevel 1 goto ready
+if not errorlevel 1 goto spawned
 if %N% lss 12 goto wait
 goto timeout
 
-:ready
-start "" "http://127.0.0.1:%PORT%/?t=%CODE%"
+:spawned
+rem 首次启动：窗口由 kuaichuan.exe 用 --app 模式打开，脚本不再重复开。
+exit /b 0
+
+:reopen
+rem 进程已在跑、窗口被关：脚本补开一个 --app 无标签窗口。
+set "URL=http://127.0.0.1:%PORT%/?t=%CODE%"
+set "BR="
+if exist "%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe" set "BR=%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"
+if exist "%ProgramFiles%\Microsoft\Edge\Application\msedge.exe" set "BR=%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"
+if exist "%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe" set "BR=%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"
+if defined BR (start "" "%BR%" --app="%URL%" --window-size=1180,860 --window-position=90,60 --no-first-run --no-default-browser-check) else (start "" "%URL%")
 exit /b 0
 
 :timeout

@@ -1,4 +1,4 @@
-var net = require('../../utils/net.js');
+var relay = require('../../utils/relay.js');
 
 Page({
   data: {
@@ -11,6 +11,7 @@ Page({
     editLabel: '',
     editContent: '',
     editMasked: false,
+    editTruncated: false,
     saving: false
   },
 
@@ -20,12 +21,9 @@ Page({
 
   load: function () {
     var self = this;
-    if (!net.lanBase()) {
-      this.setData({ loading: false, err: '需要先配置局域网直连（首页 → 局域网直连）' });
-      return;
-    }
     this.setData({ loading: true, err: '' });
-    net.lanRequest('/configs', 'GET', {}).then(function (r) {
+    relay.configRequest('configs', {}).then(function (r) {
+      if (!r || !r.ok) throw new Error((r && r.error) || '读取失败');
       self.setData({ list: (r && r.list) || [], loading: false });
     }).catch(function (e) {
       self.setData({ loading: false, err: '连不上电脑：' + (e && e.message ? e.message : e) });
@@ -38,7 +36,7 @@ Page({
     var label = e.currentTarget.dataset.label;
     var agent = e.currentTarget.dataset.agent;
     wx.showLoading({ title: '读取中…' });
-    net.lanRequest('/config_read', 'POST', { id: id }).then(function (r) {
+    relay.configRequest('config_read', { id: id }).then(function (r) {
       wx.hideLoading();
       if (!r || !r.ok) {
         wx.showToast({ title: (r && r.error) || '读取失败', icon: 'none' });
@@ -49,7 +47,8 @@ Page({
         editId: id,
         editLabel: agent + ' · ' + label,
         editContent: r.content || '',
-        editMasked: !!r.masked
+        editMasked: !!r.masked,
+        editTruncated: !!r.truncated
       });
     }).catch(function (e) {
       wx.hideLoading();
@@ -68,6 +67,10 @@ Page({
   saveEdit: function () {
     var self = this;
     if (this.data.saving) return;
+    if (this.data.editTruncated) {
+      wx.showToast({ title: '内容已截断，请在电脑端编辑', icon: 'none' });
+      return;
+    }
     wx.showModal({
       title: '保存到电脑？',
       content: '会先备份一份原文件。带「•••」的密钥值会自动保留，不会被覆盖。',
@@ -75,7 +78,7 @@ Page({
       success: function (res) {
         if (!res.confirm) return;
         self.setData({ saving: true });
-        net.lanRequest('/config_write', 'POST', {
+        relay.configRequest('config_write', {
           id: self.data.editId,
           content: self.data.editContent
         }).then(function (r) {

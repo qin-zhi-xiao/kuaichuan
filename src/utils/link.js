@@ -1,0 +1,108 @@
+// 快传 · 统一链路判定（单一事实来源）
+//
+// 以前的「在线」有五套写法，互不相认：
+//   首页   → 云端 devices 列表里命中就算在线，甚至点一下卡片直接写 online:true
+//   shell  → 探 /ping 或查云端列表
+//   agent  → 请求 /agents 或查云端列表（还把第一台别的电脑当自己那台）
+//   terminal → 只看本地有没有局域网地址；连不上就直接判死刑，不回退云端
+//   登录态 → 和以上都无关
+// 结果就是首页说「已连上」，进终端说「未连接」。
+//
+// 现在所有页面共用 check()：局域网真探 /ping，云端真查设备心跳。
+// 判定的是「此刻能不能连到那台电脑」，不是「配置里有没有地址」。
+//
+// 局域网失败后再往云端回退，由各页面按 check() 的 mode 执行 ——
+// 这条兜底以前只有 relay.run() 有，终端页漏了，本次补上。
+
+var net = require('./net.js');
+var relay = require('./relay.js');
+
+// 电脑端心跳：gw_fast 模式 12 秒，普通 60 秒。超过 2 分钟没心跳就算电脑不在。
+var STALE_MS = 2 * 60 * 1000;
+// 一次判定 4 秒内复用，避免进个页面连打两次 ping + 两次 devices
+var TTL = 4000;
+var cache = null;
+
+function num(v) {
+  if (v && typeof v === 'object') {
+    if (v.$numberLong !== undefined) return Number(v.$numberLong) || 0;
+    if (v.$numberInt !== undefined) return Number(v.$numberInt) || 0;
+  }
+  return Number(v) || 0;
+}
+
+function fresh(d) {
+  if (!d) return false;
+  var seen = num(d.lastSeen);
+  // 云端没带心跳字段时不制造新故障：沿用「列表命中即在线」的老行为
+  if (!seen) return true;
+  return Date.now() - seen < STALE_MS;
+}
+
+function findDevice(list, code) {
+  code = String(code || '');
+  if (!code) return null;
+  var all = list || [];
+  for (var i = 0; i < all.length; i++) {
+    if (all[i].deviceCode === code) return all[i];
+  }
+  return null;
+}
+
+// 云端这条路：必须同时有会话令牌 + 设备在列表里 + 心跳新鲜。
+// 光有令牌或光有记录都不算在线 —— 那正是「假装连着」的来源。
+function cloudCheck(code) {
+  if (!relay.cloudToken()) {
+    return Promise.resolve({ online: false, mode: '', name: '', reason: '还没用配对码接入云端' });
+  }
+  return relay.listDevices().then(function (list) {
+    var d = findDevice(list, code || relay.getDeviceCode());
+    if (d && fresh(d)) {
+      return { online: true, mode: 'cloud', name: d.name || d.deviceCode, device: d };
+    }
+    return {
+      online: false, mode: '', name: '',
+      reason: d ? '电脑心跳已过期，确认 kuaichuan.exe 还在运行' : '暂时查不到设备，请刷新绑定状态'
+    };
+  }).catch(function (e) {
+    return { online: false, mode: '', name: '', reason: '云端连不上：' + ((e && e.message) || e) };
+  });
+}
+
+// 统一判定 → Promise<{ online, mode:'lan'|'cloud'|'', name, reason, device }>
+// force=true 时绕过缓存真探一次（进终端页、点重连时用）
+function check(force) {
+  if (!force && cache && Date.now() - cache.at < TTL) return Promise.resolve(cache.value);
+  var code = relay.getDeviceCode();
+  var host = net.getLanHost();
+  var p = host
+    ? net.probeLan().then(function (ok) {
+        if (ok) return { online: true, mode: 'lan', name: host };
+        return cloudCheck(code); // 局域网不通 → 回退云端，不再直接判死刑
+      })
+    : cloudCheck(code);
+  return p.then(function (st) {
+    cache = { at: Date.now(), value: st };
+    return st;
+  });
+}
+
+// 同步：当前偏向哪条路（给标签文案用，不发网络请求）
+function preferred() {
+  if (net.getLanHost() && net.lanOk()) return 'lan';
+  if (relay.cloudToken()) return 'cloud';
+  return '';
+}
+
+function invalidate() { cache = null; }
+
+// 局域网状态变了（后台 5 秒探活）就作废缓存，免得界面抱着旧结论不放
+try { net.onChange(function () { invalidate(); }); } catch (e) {}
+
+module.exports = {
+  check: check,
+  preferred: preferred,
+  invalidate: invalidate,
+  findDevice: findDevice,
+  fresh: fresh
+};

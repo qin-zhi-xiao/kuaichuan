@@ -51,7 +51,8 @@
 
 **推荐：完整分发包**（解压即用，无需任何配置）
 
-- [kuaichuan-v1.5.0-win64.zip](https://raw.githubusercontent.com/qin-zhi-xiao/sanxian-remote-control/main/releases/kuaichuan-v1.5.0-win64.zip)
+- [kuaichuan-v1.6.0-rc.11-win64.zip](https://raw.githubusercontent.com/qin-zhi-xiao/sanxian-remote-control/main/releases/kuaichuan-v1.6.0-rc.11-win64.zip)（当前版本）
+- [kuaichuan-v1.5.0-win64.zip](https://raw.githubusercontent.com/qin-zhi-xiao/sanxian-remote-control/main/releases/kuaichuan-v1.5.0-win64.zip)（上一正式版）
 
 解压后双击 `启动快传.cmd`，三步上手：
 
@@ -62,7 +63,7 @@
 > 包内含 `kuaichuan.exe`（约 440 KB）+ 启动脚本。网关地址已内置，双击 exe 也能直接跑。
 > 网关模式会同时开一个本地网页控制台（自动在浏览器打开），电脑上也能看状态。
 >
-> 单文件 [kuaichuan.exe](https://raw.githubusercontent.com/qin-zhi-xiao/sanxian-remote-control/main/releases/kuaichuan-v1.5.0.exe)
+> 单文件 [kuaichuan.exe](https://raw.githubusercontent.com/qin-zhi-xiao/sanxian-remote-control/main/releases/kuaichuan-v1.6.0-rc.11.exe)
 > 也可用（网关地址已内置），**不需要任何密钥文件**。
 
 ### 安全说明
@@ -84,8 +85,9 @@
 
 | | |
 |---|---|
-| 已发布 | **v1.5.0**（2026-11-17）— [Release Notes](https://github.com/qin-zhi-xiao/sanxian-remote-control/releases/tag/v1.5.0) |
-| 工作区源码 | 与发布一致（tag `v1.5.0`） |
+| 上一正式版 | **v1.5.0**（2026-11-17）— [Release Notes](https://github.com/qin-zhi-xiao/sanxian-remote-control/releases/tag/v1.5.0) |
+| 当前工作区 | **v1.6.0-rc.11**（2026-12-26，候选版）：ConPTY Ctrl+C 中断、多会话/SSE、托管版中继与原生中继双模式 |
 
-> 版本号已在 README、`pc/src/main.rs`、`pc/Cargo.toml`、两个云函数 `package.json` 之间统一为 1.5.0。
-> 改源码版本号后记得重新 `cargo build --release` 并更新 `releases/` 产物。
+> 版本号已在 `pc/Cargo.toml`（`VERSION` 取自此处）、两个云函数 `package.json` 与 `package-lock.json` 之间统一为 **1.6.0-rc.11**。
+> 改源码版本号后记得重新 `cargo build --release` 并更新 `releases/` 产物与 zip 包；
+> `releases/kuaichuan.exe` 与 `releases/kuaichuan-v1.6.0-rc.11.exe` 为同一构建（534,016 字节）。

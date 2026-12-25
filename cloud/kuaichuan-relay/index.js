@@ -1,11 +1,14 @@
 const http = require('http');
-// 环境 ID 与存储方式都可用环境变量覆盖；新环境只提供 PostgreSQL，没有文档库 API，
-// 所以默认走进程内存（云托管单实例足够撑演示，重启后设备会自己重新心跳注册）。
+// PostgreSQL 只存设备身份和归属。临时消息仍留在单实例内存中。
 const ENV = process.env.KC_ENV || 'functional-smelt-d7ez3dy225874ca';
 // 服务密钥由云函数环境变量 KC_API_KEY 注入；切勿写回源码或提交到版本库
 const KEY = process.env.KC_API_KEY || "";
-const STORE = process.env.KC_STORE || 'mem';
-if (!KEY) console.error("[kuaichuan-relay] 未配置 KC_API_KEY（当前存储: " + STORE + "）");
+const STORE = process.env.KC_DATABASE_URL ? 'postgres' : (process.env.KC_STORE || 'postgres');
+if (!['mem', 'api', 'postgres', 'cloudbase'].includes(STORE) || (STORE === 'mem' && process.env.NODE_ENV === 'production')) {
+  throw new Error('生产环境须配置持久化存储，不允许回退到内存');
+}
+const bindings = ['postgres','cloudbase'].includes(STORE) ? require('./bindings').connect(process.env.KC_DATABASE_URL, ENV) : null;
+if (!KEY && STORE === 'api') throw new Error("文档库模式缺少 KC_API_KEY");
 const BASE = 'https://' + ENV + '.api.tcloudbasegateway.com/v1/database/instances/(default)/databases/(default)';
 const PORT = process.env.PORT || 80;
 const CMD = 'commands';
@@ -75,7 +78,23 @@ async function db(method, path, body) {
   if (body) opts.body = JSON.stringify(body);
   const r = await fetch(BASE + path, opts);
   const t = await r.text();
-  try { return JSON.parse(t); } catch (e) { return {}; }
+  const result = JSON.parse(t);
+  if (!r.ok || result.code) throw new Error('数据库请求失败');
+  return result;
+}
+
+function runtimeDevice(code) {
+  return (MEM.data[DEV] || []).find(d => d.deviceCode === code);
+}
+
+async function deviceState(code) {
+  if (bindings) {
+    const row = await bindings.get(code);
+    return row && { ...runtimeDevice(code), ...row };
+  }
+  const q = encodeURIComponent(JSON.stringify({ deviceCode: code }));
+  const r = await db('GET', '/collections/' + DEV + '/documents?query=' + q + '&limit=1');
+  return (r.list || [])[0];
 }
 
 // 本次请求指向哪台设备：显式 deviceCode 优先；老版小程序不传时，
@@ -84,7 +103,7 @@ function deviceCodeOf(req) {
   const c = String(req.deviceCode || '').trim();
   if (c) return c;
   const uid = String(req.uid || '');
-  if (uid.indexOf('pair:') === 0) return uid.slice(5);
+  if (uid.indexOf('pair:') === 0) return uid.split(':')[1];
   return '';
 }
 
@@ -101,9 +120,7 @@ async function requireOwner(req, code) {
   if (!uid) return '需要登录身份：匿名不能操作设备';
   const dc = String(code || '').trim() || deviceCodeOf(req);
   if (!dc) return '缺 deviceCode';
-  const q = encodeURIComponent(JSON.stringify({ deviceCode: dc }));
-  const f = await db('GET', '/collections/' + DEV + '/documents?query=' + q + '&limit=1');
-  const d = (f.list || [])[0];
+  const d = await deviceState(dc);
   if (!d) return '这台电脑还没连上云端';
   if (!d.owner) return '这台电脑还没被认领，请先在手机端输入配对码';
   if (String(d.owner) !== uid) return '这台电脑不属于当前身份';
@@ -112,6 +129,12 @@ async function requireOwner(req, code) {
 
 async function handle(req) {
   const a = req.action || 'poll';
+  if (['sync','poll','term_in','term_ack','term_push','agent_in','agent_reply','heartbeat','update'].includes(a)
+      && !req.isDevice && !req.isAdmin) return { ok: false, error: 'device required' };
+  const sid = String(req.sid === undefined ? 'main' : req.sid);
+  if (a.startsWith('term_') && !/^[A-Za-z0-9_-]{1,64}$/.test(sid)) {
+    return { ok: false, error: 'invalid sid' };
+  }
 
   // 设备侧入场券：电脑端拿「配对码 + 本机口令」换设备令牌。
   // 这是唯一不需要凭据的接口，它自己就是凭据的来源。
@@ -121,24 +144,26 @@ async function handle(req) {
     const code = String(req.code || '').trim();
     const secret = String(req.secret || '');
     if (!code || secret.length < 16) return { ok: false, error: 'missing code/secret' };
+    const h = sha256(secret);
+    const binding = bindings && await bindings.register(code, h);
+    if (bindings && !binding) return { ok: false, error: 'device secret mismatch' };
     const q = encodeURIComponent(JSON.stringify({ deviceCode: code }));
     const f = await db('GET', '/collections/' + DEV + '/documents?query=' + q + '&limit=1');
     const l = f.list || [];
-    const h = sha256(secret);
     if (l.length && l[0].deviceSecret && l[0].deviceSecret !== h) {
       return { ok: false, error: 'device secret mismatch' };
     }
     const payload = { deviceCode: code, lastSeen: Date.now(), deviceSecret: h };
     if (req.name) payload.name = req.name;
     if (req.agents) payload.agents = req.agents;
-    if (req.confirmCode) payload.confirmCode = req.confirmCode;
+    const bound = Boolean((binding || l[0])?.owner);
+    if (binding) payload.challengeRevision = binding.revision;
+    payload.confirmCode = bound ? '' : (req.confirmCode || '');
     if (l.length) await db('PATCH', '/collections/' + DEV + '/documents', { query: { _id: l[0]._id }, data: { $set: payload } });
     else await db('POST', '/collections/' + DEV + '/documents', { data: [payload] });
-    return { ok: true, code: code, token: mintDeviceToken(code) };
+    return { ok: true, code, token: mintDeviceToken(code), bound };
   }
-  // 认领：手机端只凭「配对码」就接管这台电脑。
-  // 这是演示用的轻量方案——不走账号登录（那条路依赖已经停服的云函数），
-  // 代价是「知道配对码的人就能控这台电脑」，配对码只显示在电脑那一侧的窗口上。
+  // 首次认领需要电脑确认码；续签只接受当前归属人的有效会话。
   if (a === 'claim') {
     if (!SESS_SECRET) return { ok: false, error: 'KC_SESS_SECRET 未配置' };
     const code = String(req.code || '').trim();
@@ -148,45 +173,54 @@ async function handle(req) {
     // 以前这里完全不带昵称，导致电脑端只能显示兜底文案「某个账号」。
     const nick = String(req.nick || '').trim().slice(0, 24);
     if (!code) return { ok: false, error: 'missing code' };
-    const q = encodeURIComponent(JSON.stringify({ deviceCode: code }));
-    const f = await db('GET', '/collections/' + DEV + '/documents?query=' + q + '&limit=1');
-    const d = (f.list || [])[0];
-    if (!d) {
-      // 设备记录不见了（容器重启 / 内存态被清）：直接补一条已归属的记录。
-      // 电脑端下一轮 sync 才会看到 bound=true 继续干活，所以这里不能只报错。
-      const owner0 = 'pair:' + code;
-      const rec = { deviceCode: code, owner: owner0, lastSeen: Date.now(), createdAt: Date.now() };
-      if (nick) rec.ownerName = nick;
-      await db('POST', '/collections/' + DEV + '/documents', { data: [rec] });
-      return { ok: true, owner: owner0, ownerName: nick, token: mintSess(owner0), created: true };
-    }
-    // 已归属的设备：老客户端会省略 confirmCode，这里保持原有行为（码本身就是凭据）；
-    // 还没归属时必须对上电脑窗口上那个 6 位确认码，否则等于「知道配对码就能抢先占机」。
+    const d = await deviceState(code);
+    if (!d) return { ok: false, error: '请等待电脑端上线后再绑定' };
     if (d.owner) {
+      if (!req.uid || req.uid !== d.owner) return { ok:false, error:'请在原绑定手机的账号页解除旧绑定后重新确认' };
       // 再次认领时昵称可能改过，顺手同步一次；没有新昵称就沿用旧的。
       if (nick && nick !== d.ownerName) {
-        await db('PATCH', '/collections/' + DEV + '/documents', {
+        if (bindings) await bindings.renameOwner(code, d.owner, nick);
+        else await db('PATCH', '/collections/' + DEV + '/documents', {
           query: { _id: d._id }, data: { $set: { ownerName: nick } },
         });
       }
       return { ok: true, owner: d.owner, ownerName: nick || d.ownerName || '', token: mintSess(d.owner), already: true };
     }
-    if (d.confirmCode && String(d.confirmCode) !== cc) return { ok: false, error: 'confirmCode 不对（看电脑窗口上那个 6 位）' };
-    const owner = 'pair:' + code;
-    const set0 = { owner: owner };
+    if (!/^\d{6}$/.test(cc) || String(d.confirmCode) !== cc || Date.now() - Number(d.lastSeen || 0) > 120000)
+      return { ok: false, error: '请核对电脑窗口上的动态确认码' };
+    const owner = 'pair:' + code + ':' + crypto.randomBytes(16).toString('hex');
+    if (bindings) {
+      if (d.challengeRevision !== d.revision || !await bindings.claim(code, d.revision, owner, nick)) {
+        return { ok: false, error: '绑定状态已改变，请刷新' };
+      }
+      const live = runtimeDevice(code);
+      if (live) live.confirmCode = '';
+      return { ok: true, owner, ownerName: nick, token: mintSess(owner) };
+    }
+    const set0 = { owner, confirmCode: '' };
     if (nick) set0.ownerName = nick;
-    await db('PATCH', '/collections/' + DEV + '/documents', { query: { _id: d._id }, data: { $set: set0 } });
+    await db('PATCH', '/collections/' + DEV + '/documents', { query: { _id: d._id, confirmCode: cc }, data: { $set: set0 } });
+    if ((await deviceState(code))?.owner !== owner) return {ok:false,error:'绑定状态已改变，请刷新'};
     return { ok: true, owner: owner, ownerName: nick, token: mintSess(owner) };
   }
   if (a === 'ping') {
     const p = await db('GET', '/collections/' + CMD + '/documents?limit=1');
-    return { ok: true, svc: 'kuaichuan-relay', sdk: 'fetch', env: ENV, dbOk: !p.code };
+    return { ok: true, svc: 'kuaichuan-relay', sdk: 'fetch', env: ENV, dbOk: !p.code, sessionProtocol: 1, configProtocol: 1 };
   }
   if (a === 'send') {
     const bad = await requireOwner(req, req.deviceCode);
     if (bad) return { ok: false, error: bad };
+    if (req.kind === 'config') {
+      const r = await db('GET', '/collections/' + DEV + '/documents?query=' + encodeURIComponent(JSON.stringify({ deviceCode: req.deviceCode })) + '&limit=1');
+      if (!r.list || !r.list[0] || r.list[0].configProtocol !== 1) return { ok: false, error: '请先升级电脑端以支持云端配置' };
+      let p;
+      try { p = JSON.parse(req.payload); } catch (_) { return { ok: false, error: 'invalid config request' }; }
+      if (!['configs', 'config_read', 'config_write'].includes(p.action)) return { ok: false, error: 'invalid config operation' };
+      if (String(req.payload).length > 1200000) return { ok: false, error: 'config request too large' };
+    }
     const doc = { deviceCode: req.deviceCode || '', kind: req.kind || 'shell', payload: req.payload || '',
       status: 'pending', createdAt: Date.now(), stdout: '', stderr: '', exitCode: null };
+    if (req.kind === 'config') doc.expiresAt = Date.now() + 45000;
     const r = await db('POST', '/collections/' + CMD + '/documents', { data: [doc] });
     return { ok: true, id: (r.insertedIds && r.insertedIds[0]) || '' };
   }
@@ -195,6 +229,10 @@ async function handle(req) {
     const r = await db('GET', '/collections/' + CMD + '/documents/' + encodeURIComponent(req.id));
     const bad = await requireOwner(req, (r && r.deviceCode) || '');
     if (bad) return { ok: false, error: bad };
+    if (r && r.kind === 'config') {
+      // Return only the masked reply/status, never echo a submitted config body.
+      return { ok: true, doc: { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '' } };
+    }
     return { ok: true, doc: r || {} };
   }
   if (a === 'poll') {
@@ -243,6 +281,12 @@ async function handle(req) {
       if (!hold) break;
       await new Promise(r => setTimeout(r, 100));
     } while (Date.now() < deadline);
+    if (bindings) {
+      // Read once per completed long poll, not every 100 ms.
+      const binding = await bindings.get(code);
+      out.bound = !!binding?.owner;
+      if (out.bound) out.confirmCode = '';
+    }
     out.waited = Date.now() - t0;
     return out;
   }
@@ -252,15 +296,23 @@ async function handle(req) {
     const bad = await requireOwner(req, (cur && cur.deviceCode) || '');
     if (bad) return { ok: false, error: bad };
     const d = Object.assign({}, req.patch || {}); delete d._id;
+    if (cur.kind === 'config' && ['done', 'error'].includes(d.status)) d.payload = '';
     await db('PATCH', '/collections/' + CMD + '/documents', { query: { _id: req.id }, data: { $set: d } });
     return { ok: true, id: req.id };
   }
   if (a === 'heartbeat') {
+    if (!req.isDevice && !req.isAdmin) return { ok: false, error: 'device required' };
     const code = req.deviceCode;
     if (!code) return { ok: false, error: 'missing deviceCode' };
     // lanIp / lanPort 必须一起存：小程序「同一 WiFi 自动切直连」靠它，
     // 以前这里没带，云端永远是空字符串，手机只会一直走中转。
-    const payload = { deviceCode: code, name: req.name || '', lastSeen: Date.now(), agents: req.agents || [], confirmCode: req.confirmCode || '' };
+    const payload = { deviceCode: code, name: req.name || '', lastSeen: Date.now(), agents: req.agents || [], confirmCode: req.confirmCode || '', sessionProtocol: Number(req.sessionProtocol) || 0, configProtocol: Number(req.configProtocol) || 0 };
+    if (bindings) {
+      const binding = await bindings.get(code);
+      if (!binding) return { ok:false, error:'请重新启动电脑端以登记设备' };
+      payload.challengeRevision = binding.revision;
+      if (binding.owner) payload.confirmCode = '';
+    }
     if (req.lanIp) payload.lanIp = String(req.lanIp);
     if (req.lanPort) payload.lanPort = Number(req.lanPort) || 8765;
     const q = encodeURIComponent(JSON.stringify({ deviceCode: code }));
@@ -275,31 +327,35 @@ async function handle(req) {
   // 以前这里是「全表裸返回」，任何持有 API key 的地方调一次就能拿到所有设备的
   // deviceCode 和 confirmCode —— 拿到确认码就能把别人的电脑认领走。
   //
-  // 现在按 uid 过滤：
-  //   - 自己名下：正常返回
-  //   - 未归属且还有确认码：也返回（给已登录的人一键认领用）
-  //   - 别人的：不返回
-  //
-  // 身份从 x-kc-token 解；解不出来（比如网关没透传这个头）就退回旧行为：
-  // 返回全表但不含 confirmCode —— 最坏情况也拿不到别人的确认码。
+  // A missing row is not proof of release. A session can only check its own grant.
+  if (a === 'binding_status') {
+    const code = String(req.deviceCode || '').trim();
+    if (!code || !req.uid || !req.uid.startsWith('pair:') || req.uid.split(':')[1] !== code) {
+      return {ok:false, error:'当前会话与设备不匹配'};
+    }
+    const d = await deviceState(code);
+    const state = d?.owner === req.uid ? 'bound'
+      : d && (d.owner || d.releasedAt || Number(d.revision) > 0) ? 'revoked' : 'unknown';
+    return { ok:true, state };
+  }
   if (a === 'devices') {
-    const r = await db('GET', '/collections/' + DEV + '/documents?limit=50');
-    const all = r.list || [];
+    const all = bindings
+      ? (await bindings.list(req)).map(row => ({ ...runtimeDevice(row.deviceCode), ...row }))
+      : (await db('GET', '/collections/' + DEV + '/documents?limit=50')).list;
+    if (!Array.isArray(all)) return {ok:false, error:'设备列表暂不可用'};
     const uid = req.uid || '';
     const out = [];
     for (const d of all) {
       const mine = !!(d.owner && uid && d.owner === uid);
-      const free = !d.owner && !!d.confirmCode && !!uid;
-      const unknown = !uid;                    // 解不出身份：退回宽松模式
-      if (!mine && !free && !unknown) continue;
+      if (!mine && !req.isAdmin && !(req.isDevice && req.deviceCode === d.deviceCode)) continue;
       out.push({
         deviceCode: d.deviceCode || '',
         name: d.alias || d.name || d.deviceCode || '',
         machineName: d.name || '',
         owner: d.owner || '',
         mine: mine,
-        // 确认码只在「未归属」时下发；已绑定的一律不给
-        confirmCode: d.owner ? '' : (d.confirmCode || ''),
+        // 不通过设备列表下发确认码。
+        confirmCode: '',
         alias: d.alias || '',
         agents: d.agents || [],
         lanIp: d.lanIp || '',
@@ -318,18 +374,38 @@ async function handle(req) {
   }
   if (a === 'term_ack') {
     if (!req.id) return { ok: false, error: 'missing id' };
-    await db('PATCH', '/collections/term_in_4759588622381809665/documents', { query: { _id: req.id }, data: { $set: { status: 'done' } } });
+    if (!req.isDevice && !req.isAdmin) return { ok: false, error: 'device required' };
+    const item = await db('GET', '/collections/term_in_4759588622381809665/documents/' + encodeURIComponent(req.id));
+    const bad = await requireOwner(req, item.deviceCode);
+    if (bad) return { ok: false, error: bad };
+    await db('PATCH', '/collections/term_in_4759588622381809665/documents', { query: { _id: req.id }, data: { $set: { status: 'done', error: String(req.error || '') } } });
     return { ok: true };
   }
+  if (a === 'term_result') {
+    if (!req.id) return { ok: false, error: 'missing id' };
+    const item = await db('GET', '/collections/term_in_4759588622381809665/documents/' + encodeURIComponent(req.id));
+    const bad = await requireOwner(req, item.deviceCode);
+    if (bad) return { ok: false, error: bad };
+    return { ok: true, status: item.status || 'missing', error: item.error || '' };
+  }
   if (a === 'term_push') {
-    const doc = { deviceCode: req.deviceCode || '', seq: Number(req.seq) || 0, text: req.text || '', createdAt: Date.now() };
+    if (!req.isDevice && !req.isAdmin) return { ok: false, error: 'device required' };
+    const doc = { deviceCode: req.deviceCode || '', sid, running: req.running !== false, seq: Number(req.seq) || 0, text: req.text || '', createdAt: Date.now() };
     await db('POST', '/collections/term_out_4759588622381809665/documents', { data: [doc] });
     return { ok: true };
   }
   if (a === 'term_send') {
     const bad = await requireOwner(req, req.deviceCode);
     if (bad) return { ok: false, error: bad };
-    const doc = { deviceCode: req.deviceCode || '', data: req.data || '', status: 'pending', createdAt: Date.now() };
+    const op = req.op || 'input';
+    if (!['input', 'open', 'close', 'shell', 'restart'].includes(op)) return { ok: false, error: 'invalid terminal operation' };
+    if (op === 'close' && sid === 'main') return { ok: false, error: '不能关闭 main' };
+    if (op === 'shell' && !['gitbash', 'cmd', 'powershell'].includes(req.shell)) return { ok: false, error: 'invalid shell' };
+    if (sid !== 'main' || op !== 'input') {
+      const r = await db('GET', '/collections/' + DEV + '/documents?query=' + encodeURIComponent(JSON.stringify({ deviceCode: req.deviceCode })) + '&limit=1');
+      if (!r.list || !r.list[0] || r.list[0].sessionProtocol !== 1) return { ok: false, error: '请先升级电脑端以支持独立终端' };
+    }
+    const doc = { deviceCode: req.deviceCode || '', sid, op, shell: req.shell || '', data: req.data || '', status: 'pending', createdAt: Date.now(), expiresAt: Date.now() + 45000 };
     const r = await db('POST', '/collections/term_in_4759588622381809665/documents', { data: [doc] });
     return { ok: true, id: (r.insertedIds && r.insertedIds[0]) || '' };
   }
@@ -338,14 +414,14 @@ async function handle(req) {
     const rcode = deviceCodeOf(req);
     const bad = await requireOwner(req, rcode);
     if (bad) return { ok: false, error: bad };
-    const q = encodeURIComponent(JSON.stringify({ seq: { $gt: from }, deviceCode: rcode }));
+    const q = encodeURIComponent(JSON.stringify({ seq: { $gt: from }, deviceCode: rcode, sid }));
     const r = await db('GET', '/collections/term_out_4759588622381809665/documents?query=' + q + '&limit=20&order=' + encodeURIComponent('[{"field":"seq","direction":"desc"}]'));
     const list = r.list || [];
-    if (!list.length) return { ok: true, text: '', seq: from, count: 0 };
+    if (!list.length) return { ok: true, sessionProtocol: 1, text: '', seq: from, count: 0 };
     let sv = list[0].seq;
     if (sv && typeof sv === 'object') sv = sv.$numberLong !== undefined ? sv.$numberLong : sv.$numberInt;
     const n = Number(sv);
-    return { ok: true, text: list[0].text || '', seq: isNaN(n) ? from : n, count: 1 };
+    return { ok: true, sessionProtocol: 1, running: list[0].running !== false, text: list[0].text || '', seq: isNaN(n) ? from : n, count: 1 };
   }
   if (a === 'term_shell_set') {
     const bad = await requireOwner(req, req.deviceCode);
@@ -390,6 +466,8 @@ async function handle(req) {
   }
   if (a === 'agent_reply') {
     if (!req.id) return { ok: false, error: 'missing id' };
+    const item = await db('GET', '/collections/agent_in_4759588622381809665/documents/' + encodeURIComponent(req.id));
+    if (!item.deviceCode || await requireOwner(req, item.deviceCode)) return {ok:false,error:'device mismatch'};
     await db('PATCH', '/collections/agent_in_4759588622381809665/documents', {
       query: { _id: req.id },
       data: { $set: { status: 'done', reply: req.text || '', repliedAt: Date.now() } },
@@ -398,6 +476,7 @@ async function handle(req) {
   }
   if (a === 'agent_result') {
     const r = await db('GET', '/collections/agent_in_4759588622381809665/documents/' + encodeURIComponent(req.id));
+    if (!r.deviceCode || await requireOwner(req, r.deviceCode)) return {ok:false,error:'device mismatch'};
     return { ok: true, doc: r || {} };
   }
   // ---- 电脑端自管（exe 用配对码证明「我就是这台电脑」）----
@@ -406,9 +485,7 @@ async function handle(req) {
     if (!code) return { ok: false, error: '缺 deviceCode' };
     // 不是自己的设备：不报错，但也别泄露归属信息
     if (await requireOwner(req, code)) return { ok: true, bound: false, owner: '', alias: '' };
-    const q = encodeURIComponent(JSON.stringify({ deviceCode: code }));
-    const fr = await db('GET', '/collections/' + DEV + '/documents?query=' + q + '&limit=1');
-    const hit = (fr.list || [])[0];
+    const hit = await deviceState(code);
     if (!hit) return { ok: true, bound: false, owner: '', alias: '' };
     let owner = '';
     if (hit.owner) {
@@ -418,7 +495,7 @@ async function handle(req) {
       } else if (String(hit.owner).indexOf('pair:') === 0) {
         // 配对码身份：它根本不是 users 表里的一条账号，拿它去查 uid 永远查不到，
         // 以前就是这样一路掉到兜底文案「某个账号」的。这里直说清楚。
-        owner = '配对码接入 ' + String(hit.owner).slice(-6);
+        owner = '配对码接入 ' + code;
       } else {
         const uq = encodeURIComponent(JSON.stringify({ uid: hit.owner }));
         const uf = await db('GET', '/collections/users/documents?query=' + uq + '&limit=1');
@@ -430,18 +507,23 @@ async function handle(req) {
     }
     return { ok: true, bound: !!hit.owner, owner: owner, alias: hit.alias || '' };
   }
-  if (a === 'device_self_release') {
+  if (a === 'device_self_release' || a === 'device_remove') {
     const code = req.deviceCode || '';
     if (!code) return { ok: false, error: '缺 deviceCode' };
     const bad = await requireOwner(req, code);
     if (bad) return { ok: false, error: bad };
-    const q = encodeURIComponent(JSON.stringify({ deviceCode: code }));
-    const fr = await db('GET', '/collections/' + DEV + '/documents?query=' + q + '&limit=1');
-    const hit = (fr.list || [])[0];
+    const hit = await deviceState(code);
     if (!hit) return { ok: false, error: '这台电脑还没注册到云端' };
+    if (!req.isDevice && !req.isAdmin && hit.owner !== req.uid) return {ok:false, error:'归属已改变'};
+    if (bindings) {
+      if (!await bindings.release(code, hit.owner, hit.revision)) return {ok:false, error:'归属已改变'};
+      const live = runtimeDevice(code);
+      if (live) live.confirmCode = '';
+      return {ok:true};
+    }
     await db('PATCH', '/collections/' + DEV + '/documents', {
       query: { _id: hit._id },
-      data: { $set: { owner: '', ownerName: '', alias: '', releasedAt: Date.now() } },
+      data: { $set: { owner: '', ownerName: '', alias: '', confirmCode: '', releasedAt: Date.now() } },
     });
     return { ok: true };
   }
@@ -537,13 +619,13 @@ function uidFromToken(tok) {
   return uid;
 }
 
-http.createServer((req, res) => {
+const server = http.createServer((req, res) => {
   const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type, Authorization', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS' };
   if (req.method === 'OPTIONS') { res.writeHead(204, cors); return res.end(); }
   // 平台健康检查用：不碰数据库、不暴露环境信息
   if (req.method === 'GET' && req.url === '/health') {
     res.writeHead(200, Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, cors));
-    return res.end(JSON.stringify({ ok: true, svc: 'kuaichuan-relay' }));
+    return res.end(JSON.stringify({ ok: true, svc: 'kuaichuan-relay', bindingProtocol: bindings ? 1 : 0 }));
   }
   const auth = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
   let raw = '';
@@ -557,18 +639,17 @@ http.createServer((req, res) => {
     const keyOk = tokenOk(auth);
     // 云托管：平台会注入 x-wx-openid（走 callContainer 时的用户身份）。
     // 有它就说明请求来自同环境的小程序，不再要求 API Key —— 客户端不该带密钥。
-    const wxOpenid = String(req.headers['x-wx-openid'] || '');
-    const fromWx = !!wxOpenid;
+    // 公网入口不信任未经签名的身份头。
     // 会话令牌（手机端「配对码认领」后拿到的那张）也算合法身份
     const uidTok = uidFromToken(String(req.headers['x-kc-token'] || ''));
-    if (!keyOk && !dev && !fromWx && !uidTok && act !== 'device_auth' && act !== 'claim') {
+    if (!keyOk && !dev && !uidTok && act !== 'device_auth' && act !== 'claim') {
       res.writeHead(401, Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, cors));
       return res.end(JSON.stringify({ ok: false, error: KEY ? 'unauthorized' : 'KC_API_KEY 未配置' }));
     }
     // 调用方身份：小程序网关会把登录 token 透传成 x-kc-token。
     // 这个 token 和 kuaichuan-fn 用的是同一套签发规则，所以能直接解出 uid。
     // 解不出来就是匿名调用 —— 匿名一律当「没有自己的设备」处理。
-    p.uid = uidTok || wxOpenid || '';
+    p.uid = uidTok || '';
     // 身份上下文交给 handle：管理员密钥 / 设备令牌
     p.isAdmin = keyOk;
     p.isDevice = !!dev;
@@ -581,8 +662,23 @@ http.createServer((req, res) => {
       p.deviceCode = dev;
     }
     let out;
-    try { out = await handle(p); } catch (e) { out = { ok: false, error: (e && e.message) || String(e) }; }
+    try { out = await handle(p); } catch (e) {
+      res.writeHead(503, Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, cors));
+      return res.end(JSON.stringify({ ok:false, error:'服务暂不可用，请稍后重试' }));
+    }
     res.writeHead(out.ok ? 200 : 400, Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, cors));
     res.end(JSON.stringify(out));
   });
-}).listen(PORT, () => console.log('[kuaichuan-relay] fetch mode on ' + PORT));
+});
+async function init() {
+  if (bindings) await bindings.init();
+}
+if (require.main === module) init().then(() => {
+  server.listen(PORT, () => console.log('[kuaichuan-relay] storage=' + STORE + ' port=' + PORT));
+}).catch(err => {
+  // 云端部署日志只收 stdout/stderr，把原因打全才能判断是 RPC 权限还是托管身份问题
+  console.error('[kuaichuan-relay] 绑定数据库初始化失败，已停止启动：' +
+    (err && err.message ? err.message : String(err)));
+  process.exit(1);
+});
+module.exports = { server, init };

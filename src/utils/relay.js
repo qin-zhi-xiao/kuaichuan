@@ -185,13 +185,34 @@ function ensureToken() {
 }
 
 function listDevices() {
-  return ensureToken().then(function () {
+  // Never turn a timeout, expired session or malformed response into "no devices".
+  var ready = CLOUD_BASE && cloudToken() ? Promise.resolve() : Promise.resolve().then(ensureToken);
+  return ready.then(function () {
     return call('devices', {});
   }).then(function (r) {
-    return r.list || [];
-  }).catch(function () {
-    return [];
+    if (!r || r.ok !== true || !Array.isArray(r.list)) throw new Error('设备列表暂不可用');
+    return r.list;
   });
+}
+
+function bindingStatus(code) {
+  if (!code || !cloudToken()) return Promise.resolve('unknown');
+  return cloudHttp('binding_status', { deviceCode: code }).then(function (r) {
+    return r.state === 'revoked' || r.state === 'bound' ? r.state : 'unknown';
+  });
+}
+
+// A delayed response for a previous pairing must not erase a new one.
+function forgetReleased(code, token) {
+  if (!code || getDeviceCode() !== code || cloudToken() !== token) return false;
+  var net = require('./net.js');
+  wx.removeStorageSync(KEYS.deviceCode);
+  wx.removeStorageSync('kc_setup_done');
+  net.setLanHost('');
+  net.setLanToken('');
+  cloudForget();
+  require('./link.js').invalidate();
+  return true;
 }
 
 // 拿「等待认领」的电脑：云端只把它下发给已登录账号，且带 confirmCode。
@@ -346,25 +367,77 @@ function poll(localId, docId, n) {
 }
 
 // 云开发自检：能建连接、能读集合就算正常，返回具体错误方便排查
-function termSend(data) {
-  return call('term_send', { deviceCode: getDeviceCode(), data: data });
+function termSend(data, sid) {
+  return termOperation('input', sid, { data: data });
 }
-function termRead(from) {
-  return call('term_read', { from: from || 0 });
+function termRead(from, sid) {
+  return call('term_read', { deviceCode: getDeviceCode(), sid: sid || 'main', from: from || 0 });
 }
-function termSetShell(shell) {
+function termOperation(op, sid, extra) {
+  var payload = { deviceCode: getDeviceCode(), sid: sid || 'main', op: op };
+  Object.keys(extra || {}).forEach(function (k) { payload[k] = extra[k]; });
+  return call('term_send', payload).then(function (r) {
+    if (!r.id) throw new Error('中继未返回操作编号');
+    var deadline = Date.now() + 45000;
+    function wait() {
+      return call('term_result', { deviceCode: getDeviceCode(), id: r.id }).then(function (state) {
+        if (state.status === 'done') {
+          if (state.error) throw new Error(state.error);
+          return state;
+        }
+        if (state.status === 'missing') throw new Error('操作记录丢失，请重连后检查终端状态');
+        if (Date.now() >= deadline) throw new Error('电脑尚未确认操作，请重连后检查终端状态');
+        return new Promise(function (resolve) { setTimeout(resolve, 500); }).then(wait);
+      });
+    }
+    return wait();
+  });
+}
+function configRequest(action, data) {
+  var net = require('./net.js');
+  return net.pick().then(function (mode) {
+    if (mode === 'lan') return net.lanRequest('/' + action, action === 'configs' ? 'GET' : 'POST', data || {});
+    if (!cloudToken()) throw new Error('请先在首页完成云端配对');
+    var payload = { action: action };
+    Object.keys(data || {}).forEach(function (k) { payload[k] = data[k]; });
+    return cloudHttp('ping', {}).then(function (caps) {
+      if (caps.configProtocol !== 1) throw new Error('请先升级云端中继以支持云端配置');
+      return cloudHttp('send', {
+        deviceCode: getDeviceCode(), kind: 'config', payload: JSON.stringify(payload)
+      });
+    }).then(function (sent) {
+      if (!sent.id) throw new Error('中继未返回配置操作编号');
+      var deadline = Date.now() + 45000;
+      function wait() {
+        return cloudHttp('get', { id: sent.id }).then(function (r) {
+          var doc = r.doc || {};
+          if (doc.status === 'done') return JSON.parse(doc.stdout);
+          if (doc.status === 'error') throw new Error(doc.stderr || '配置操作失败');
+          if (Date.now() >= deadline) throw new Error('电脑尚未确认，请重新读取配置确认结果');
+          return new Promise(function (resolve) { setTimeout(resolve, 500); }).then(wait);
+        });
+      }
+      return wait();
+    });
+  });
+}
+function termSetShell(shell, sid) {
   // 局域网优先：exe 的 POST /shell 会记下选择并丢弃当前会话，下次取屏自动用新 shell
   var net = require('./net.js');
   return net.pick().then(function (mode) {
-    if (mode === 'lan') return net.lanRequest('/shell', 'POST', { shell: shell });
-    return call('term_shell_set', { deviceCode: getDeviceCode(), shell: shell });
+    if (mode === 'lan') return net.lanRequest('/shell', 'POST', { shell: shell, sid: sid || 'main' });
+    return termOperation('shell', sid, { shell: shell });
   });
 }
 function termGetShell() {
   return call('term_shell_get', { deviceCode: getDeviceCode() });
 }
-function termRestart() {
-  return call('term_restart', { deviceCode: getDeviceCode() });
+function termRestart(sid) {
+  var net = require('./net.js');
+  return net.pick().then(function (mode) {
+    if (mode === 'lan') return net.lanRequest('/session_restart', 'POST', { sid: sid || 'main' });
+    return termOperation('restart', sid);
+  });
 }
 // ---- 智能体对话：局域网直连优先，不可达时回退云端 ----
 // 两条路径的返回值统一成 { ok, reply } / { ok, id } 的形式，界面不用关心走哪条
@@ -406,7 +479,11 @@ function pushStatus() {
   return call('push_status', {});
 }
 function deviceRemove(deviceCode) {
-  return call('device_remove', { deviceCode: deviceCode });
+  var token = cloudToken();
+  return call('device_remove', { deviceCode: deviceCode }).then(function (r) {
+    if (r && r.ok === true) forgetReleased(deviceCode, token);
+    return r;
+  });
 }
 function deviceDelete(deviceCode) {
   return call('device_delete', { deviceCode: deviceCode });
@@ -415,7 +492,13 @@ function deviceRename(deviceCode, name) {
   return call('device_rename', { deviceCode: deviceCode, name: name });
 }
 function claimDevice(deviceCode, confirmCode) {
-  return call('device_claim', { deviceCode: deviceCode, confirmCode: confirmCode || '' });
+  var code = String(deviceCode || '').trim();
+  // 中继云函数只有 claim，没有 device_claim —— device_claim 是老云函数独有的 action。
+  // 以前这里无脑 call('device_claim')，走中继时返回 unknown action 被上层 catch 吞掉，
+  // 界面却照样写「已连接」，会话令牌也没落盘；进终端页一看没令牌就是「未连接」。
+  // 现在中继模式改走 claim（会顺手把令牌存好），老云函数路径照旧保留。
+  if (CLOUD_BASE) return cloudClaim(code, confirmCode || '');
+  return call('device_claim', { deviceCode: code, confirmCode: confirmCode || '' });
 }
 function cloudProbe() {
   return new Promise(function (resolve) {
@@ -438,6 +521,8 @@ function cloudProbe() {
 }
 
 module.exports = {
+  bindingStatus: bindingStatus,
+  forgetReleased: forgetReleased,
   cloudClaim: cloudClaim,
   cloudHttp: cloudHttp,
   // 漏过导出：index.js 认领后要用它拉设备列表拿局域网地址，
@@ -448,6 +533,8 @@ module.exports = {
   termSend: termSend,
   termRead: termRead,
   termSetShell: termSetShell,
+  termOperation: termOperation,
+  configRequest: configRequest,
   termGetShell: termGetShell,
   termRestart: termRestart,
   agentAsk: agentAsk,

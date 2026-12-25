@@ -1,5 +1,6 @@
 var relay = require('../../utils/relay.js');
 var net = require('../../utils/net.js');
+var link = require('../../utils/link.js');
 // 屏幕解析：本文件内联了一份（线上编辑器里新建文件容易把树点乱，先自包含）
 
 var STORE = 'kc_chats';
@@ -344,8 +345,9 @@ Page({
     function toItem(a) {
       var exe = a.path || a.exe || '';
       var lower = String(exe).toLowerCase();
-      // 支持「单次提问→纯文本」的智能体，chat 走这条路最稳（dsh 只有交互式，不算）
-      var headless = (lower.indexOf('codex') >= 0 || lower.indexOf('hermes') >= 0) ? '1' : '0';
+      // 支持「单次提问→纯文本」的智能体都标直连。权限模式由各家配置文件决定，
+      // 手机端可在 agentcfg 页面编辑各家原生配置（Kimi config.toml / Qoder settings.json 等）。
+      var headless = /codex|hermes|kimi|qoder|opencode|agy|antigravity|zcode|gemini|aider|cursor/.test(lower) ? '1' : '0';
       return {
         name: a.name,
         exe: exe,
@@ -382,14 +384,16 @@ Page({
 
     function useCloud() {
       relay.listDevices().then(function (list) {
-        var hit = null;
-        for (var i = 0; i < list.length; i++) if (list[i].deviceCode === code) hit = list[i];
-        if (!hit && list.length) hit = list[0];
+        // 只认当前绑定的那台设备 —— 以前「列表里随便拿第一台」会把别人的
+        // 智能体列出来，还把在线状态点亮，这是首页/终端状态打架的源头之一。
+        var hit = link.findDevice(list, code);
         self.setData({
           agents: usable(hit && hit.agents).list,
-          online: !!hit,
           deviceName: hit ? (hit.name || hit.deviceCode) : ''
         });
+        link.check(true).then(function (st) {
+          self.setData({ online: !!st.online });
+        }).catch(function () {});
         // 顺手自动发现局域网，通了就切直连，不用用户配
         net.autoDiscover(list).then(function () { self.refreshMode(); }).catch(function () {});
       }).catch(function () {});

@@ -1,5 +1,6 @@
 var relay = require('../../utils/relay.js');
 var net = require('../../utils/net.js');
+var link = require('../../utils/link.js');
 
 var LABELS = { gitbash: 'Git Bash', cmd: 'CMD', powershell: 'PowerShell' };
 
@@ -80,19 +81,10 @@ Page({
 
   refreshOnline: function () {
     var self = this;
-    if (net.getLanHost()) {
-      net.probeLan().then(function (alive) {
-        if (alive) self.setData({ online: true, connectedName: net.getLanHost() });
-      }).catch(function () {});
-      return;
-    }
-    relay.listDevices().then(function (list) {
-      var code = relay.getDeviceCode();
-      var hit = null;
-      for (var i = 0; i < list.length; i++) if (list[i].deviceCode === code) hit = list[i];
+    link.check(true).then(function (st) {
       self.setData({
-        online: !!hit,
-        connectedName: hit ? (hit.name || hit.deviceCode) : ''
+        online: !!st.online,
+        connectedName: st.name || ''
       });
     }).catch(function () {});
   },
@@ -106,27 +98,27 @@ Page({
     }
     var self = this;
     this.setData({ shell: sh, hint: '正在切换…' });
+    var sid = 's' + Date.now().toString(36) + Math.floor(Math.random() * 100).toString(36);
     wx.setStorageSync('kc_shell', sh);
-    // 有局域网地址就直接打 exe 的 /shell（不依赖 net.pick 的判断，也不用云端）
-    var lanHost = net.getLanHost();
-    var act = lanHost
-      ? net.lanRequest('/shell', 'POST', { shell: sh })
-      : relay.termSetShell(sh);
-    act.then(function () {
+    // 和终端页同一口径：先真判链路，局域网不通就回落云端，别只看地址填没填
+    link.check(true).then(function (st) {
+      if (!st.online) throw new Error(st.reason || '电脑不在线');
+      if (st.mode === 'lan') return net.lanRequest('/shell', 'POST', { shell: sh, sid: sid });
+      return relay.termOperation('shell', sid, { shell: sh });
+    }).then(function () {
       self.setData({ hint: '已切到 ' + (LABELS[sh] || sh) });
-      self.openTerminal();
+      self.openTerminal(sid);
     }).catch(function (err) {
-      var why = (err && (err.errMsg || err.error || err.msg)) || '电脑端没响应';
+      var why = (err && (err.errMsg || err.error || err.msg || err.message)) || '电脑端没响应';
       self.setData({ hint: '切换失败：' + why });
     });
   },
 
   // 建一个终端窗口并进去（和首页「新建窗口」同一套 sid 规则）
-  openTerminal: function () {
+  openTerminal: function (sid) {
     var s = wx.getStorageSync('kc_sessions');
     if (!Array.isArray(s)) s = [];
     var n = s.filter(function (x) { return x.type === 'terminal'; }).length + 1;
-    var sid = 's' + Date.now().toString(36) + Math.floor(Math.random() * 100).toString(36);
     s.push({ type: 'terminal', id: sid, title: '终端 ' + n });
     wx.setStorageSync('kc_sessions', s);
     wx.redirectTo({ url: '/pages/terminal/terminal?sid=' + sid });

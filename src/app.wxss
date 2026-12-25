@@ -194,6 +194,16 @@ view, text, input, scroll-view, image {
 }
 .input-ph { color: var(--c-text-5); }
 
+/* 配对码/确认码这类短码输入：加大字号与行高，避免数字被挤压看不清。
+   宽度给足并留出右侧余量，长地址仍用普通 .input。 */
+.input.code-input {
+  font-size: var(--fs-lg);
+  line-height: 1.6;
+  min-height: 88rpx;
+  letter-spacing: 4rpx;
+  font-family: monospace;
+}
+
 /* ============================================================
  * 通用小元件
  * ============================================================ */

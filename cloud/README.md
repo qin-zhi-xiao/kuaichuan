@@ -40,7 +40,8 @@ relay **不是**云函数，而是跑在**腾讯云云托管（CloudBase Run）*
 | 环境 | `functional-smelt-d7ez3dy225874ca`（上海，标准版，账号 UIN `100054491832` / APPID `1544826374`） |
 | 服务 | `relay`（容器服务，端口 80，1 核 2G，最小实例 0、最大 5，公网访问已开） |
 | 默认域名 | `https://relay-356645-10-1544826374.sh.run.tcloudbase.com` |
-| 存储 | `KC_STORE` 默认 `mem` —— 进程内存，容器重启后设备记录归零（需手机重新认领） |
+| 存储（旧版线上） | `KC_STORE=mem` —— 进程内存，容器重启后设备记录归零（需手机重新认领） |
+| 存储（v1.6.0-rc.11 候选） | `index.js` 默认 `postgres`（有 `KC_DATABASE_URL` 就直连 PG）；`Dockerfile` 注入 `KC_STORE=cloudbase` 走云托管 RPC。设备归属落 `kc_private.bindings` 表，重启不丢 |
 
 > 📌 控制台「云托管 → 服务管理」列表页有时会渲染成空白快速入门页，**别被它误导**。
 > 用 CLI 查最可靠：`tcb cloudrun list -e functional-smelt-d7ez3dy225874ca`。
@@ -59,6 +60,32 @@ tcb cloudrun deploy -e functional-smelt-d7ez3dy225874ca --service-name relay \
 > 另外该命令会先弹一个「Enable gray deployment?」选项，非交互环境需 `printf '\n' |` 喂默认值（No）。
 
 线上两个密钥已配好（各 64 位十六进制随机串）。轮换后旧令牌会立即失效：电脑端删掉 `.device-token` 重启即自动重新登记，手机端重新用配对码认领一次。
+
+## v1.6.0-rc.11 托管版部署闭环（2026-12-26）
+
+候选包 `dist/candidate-1.6.0-rc.11/relay-managed.zip`（`dist/candidate-*/` 不入库）内含 7 个文件：
+`index.js`、`bindings.js`、`bindings.sql`、`cloudbaserc.json`、`package.json`、`package-lock.json`、`Dockerfile`。
+`tools/package-candidate.ps1` 已改为自动生成这个完整包，不再漏建表脚本与环境配置。
+
+1. **建表 / RPC**：在环境 `functional-smelt-d7ez3dy225874ca` 的 PostgreSQL 里执行
+   [`kuaichuan-relay/bindings.sql`](./kuaichuan-relay/bindings.sql)：建 `kc_private` schema、
+   `kc_private.bindings` 表与 `public.kc_binding_v1(operation, args)` 函数（`SECURITY DEFINER`，
+   仅 `service_role` 可执行，`anon`/`authenticated` 全部 REVOKE）。脚本是 `BEGIN; ... COMMIT;`，
+   已存在时报错属正常，不要删表重跑（会丢设备归属）。
+   `bindings.js` 的 `init()` 只做 `IF NOT EXISTS` 兜底，正式权限模型以 SQL 为准。
+2. **环境变量**（云托管服务 `relay`）：`KC_API_KEY`、`KC_DEV_SECRET`、
+   `KC_SESS_SECRET`（与 `kuaichuan-fn` 必须同串），以及二选一：
+   直连 PG 用 `KC_DATABASE_URL`（代码自动识别为 `postgres`）；走托管 RPC 用 `KC_STORE=cloudbase`。
+   `PORT` 由平台注入，缺省 80。注意 `tcb ... --env-params` 是整体覆盖，别只传一个变量。
+3. **部署**：`cloudbaserc.json` 已带 `envId` 与 `cloudrun.name: relay`，
+   可用 `tcb cloudrun deploy -e functional-smelt-d7ez3dy225874ca --service-name relay ...`
+   或控制台上传 zip，源码目录 `cloud/kuaichuan-relay/` 可直接作为 `--source`。
+4. **自检**：`GET /health` 免鉴权返回 `{"ok":true,"svc":"kuaichuan-relay"}`；
+   带 Bearer 的 `{"action":"ping"}` 看 `dbOk`；`kc_binding_v1('check','{}')` 返回 `{"version":1}` 即 RPC 通。
+   本地验证用 `cd cloud/kuaichuan-relay && npm test`（直连 PG 与托管 RPC 两种模式都有覆盖）。
+
+> 本机本次只完成到「候选包 + 文档 + 本地测试」；线上建表、环境变量与服务部署需按上面步骤执行，
+> 未完成前线上仍是旧 `KC_STORE=mem` 形态，贸然切换会让设备归属记录归零。
 
 ## 网关鉴权
 
@@ -99,7 +126,7 @@ relay 用定长比较校验它与服务端 `KC_API_KEY` 是否一致：
 > 所以配对码必须当密钥看——现由 `dist/.device-code` 决定（`.gitignore:dist/.device-code`），
 > 启动脚本 `launch.cmd` 动态读取，仓库里只见回落值 `886613`。别把真码提交进仓库。
 
-## 部署步骤
+## 部署步骤（旧云函数路径，保留作历史参考；新部署走上一节的托管版闭环）
 
 1. CloudBase 控制台 → **云函数** → HTTP 云函数（Node.js）
 2. 用 [`kuaichuan-relay/index.js`](./kuaichuan-relay/index.js) 全文替换在线代码

@@ -1,3 +1,4 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 // 快传 · 电脑控制端 (kuaichuan.exe)
 // 零依赖实现：HTTP 服务 + 命令执行 + 多品牌 Agent 探测
 //
@@ -23,6 +24,15 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
+mod terminal_sessions;
+mod console_lifetime;
+mod codex_cli;
+#[cfg(windows)]
+mod console_reopen;
+#[cfg(windows)]
+mod native_console;
+#[cfg(test)]
+mod integration_tests;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -30,7 +40,7 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-const VERSION: &str = "1.5.0";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// 项目自带的云函数网关（教育版环境）。用户不传 --gw 时用它，开箱即用。
 const DEFAULT_GW: &str = "https://relay-356645-10-1544826374.sh.run.tcloudbase.com";
@@ -50,7 +60,8 @@ const KC_WAKE_BURST: u64 = 8;
 /// 进程启动时间（毫秒时间戳），控制台用来算运行时长
 static START_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// 网页控制台：取代黑窗口，浏览器里看状态、改配置、看日志
+/// 非 Windows 平台的兼容控制台。
+#[cfg(not(windows))]
 const BIND_HTML: &str = r####"<!doctype html><html lang="zh-CN"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>快传 · 绑定这台电脑</title>
@@ -77,7 +88,7 @@ const BIND_HTML: &str = r####"<!doctype html><html lang="zh-CN"><head>
 </style></head><body>
 <div class="card">
   <h1>绑定这台电脑</h1>
-  <div class="sub">在手机微信里打开「三仙远控」，登录后输入下面的动态码</div>
+  <div class="sub">在微信里打开「云上蓬莱（教育版）」，选择「云端添加」，输入配对码和动态确认码</div>
 
   <div class="block">
     <div class="lab">配对码</div>
@@ -92,18 +103,17 @@ const BIND_HTML: &str = r####"<!doctype html><html lang="zh-CN"><head>
   </div>
 
   <div class="foot"><span class="dot"></span><span id="st">等待绑定…</span></div>
+  <!--window-lifetime-->
 </div>
 <script>
 var Q = new URLSearchParams(location.search);
 var T = Q.get('t') || '';
 function api(p){ return fetch(p + (p.indexOf('?') >= 0 ? '&' : '?') + 't=' + encodeURIComponent(T)).then(function(r){ return r.json(); }); }
 function tick(){
-  // 以 /owner 为准：它是直接查设备记录的，/status 里的 bound 只是缓存
-  api('/owner').then(function(o){
-    if (o && o.ok && o.bound) { location.reload(); return null; }
-    return api('/status');
-  }).then(function(s){
-    if (!s) return;
+  // 不要让云端冷启动阻塞本机配对码显示。后台同步会刷新绑定状态。
+  api('/status').then(function(s){
+    if (!s || !s.ok) throw new Error('status');
+    if (s.bound) { location.reload(); return; }
     document.getElementById('pair').textContent = s.code || '------';
     document.getElementById('dyn').textContent = s.confirmCode || '------';
     var sec = s.confirmLeftSec || 0;
@@ -114,10 +124,14 @@ function tick(){
     document.getElementById('st').textContent = '连不上本地服务';
   });
 }
+// First load can precede the gateway's first sync. Check ownership in
+// parallel so the browser can register its window without waiting for it.
+if (T) api('/owner').catch(function(){});
 tick(); setInterval(tick, 2000);
 </script>
 </body></html>"####;
 
+#[cfg(not(windows))]
 const CONSOLE_HTML: &str = r####"<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -153,6 +167,7 @@ button.primary{background:#e8eaed;color:#0b0c0e;border-color:#e8eaed}
   <span class="pill" id="state">连接中…</span>
 </header>
 <main>
+  <!--window-lifetime-->
   <div class="cards">
     <div class="card"><label>配对码</label><b class="mono" id="code">-</b></div>
     <div class="card"><label>运行模式</label><b id="mode">-</b></div>
@@ -438,6 +453,8 @@ struct AgentInfo {
 struct App {
     cfg: Arc<Config>,
     agents: Arc<Mutex<Vec<AgentInfo>>>,
+    #[cfg(not(windows))]
+    windows: Option<Arc<console_lifetime::Windows>>,
 }
 
 fn klog(msg: &str) {
@@ -452,6 +469,10 @@ fn klog(msg: &str) {
 }
 
 fn main() {
+    // Local-only diagnostics: never open a listener or contact the relay.
+    if env::args().nth(1).as_deref() == Some("--check-codex") {
+        std::process::exit(codex_cli::check());
+    }
     #[cfg(windows)]
     unsafe {
         // 关键：本进程不能持有控制台，否则子进程会继承它而不是伪终端
@@ -558,20 +579,10 @@ fn main() {
         i += 1;
     }
 
-    // 令牌优先级：显式 --token > 配对码 --code > 随机
-    // 用配对码当令牌，小程序拿到设备记录就能连着直连局域网，不用额外记一串码
-    // 先读持久化的配对码（与 run_gateway 同逻辑），否则无参数启动时 device_code 还是空，
-    // 会走随机 token —— 自动弹出的控制台 URL 每次都变，用户根本进不去。
-    if cfg.device_code.is_empty() {
-        cfg.device_code = read_trim(&exe_dir().join(".device-code")).unwrap_or_default();
-    }
-    if cfg.token.is_empty() {
-        if !cfg.device_code.is_empty() {
-            cfg.token = cfg.device_code.clone();
-        } else {
-            cfg.token = gen_token();
-        }
-    }
+    // 在控制台和网关分线程之前只生成一次，避免首次启动各自拿到不同的码。
+    (cfg.device_code, cfg.token) = pairing_values(
+        cfg.device_code, cfg.token, read_trim(&exe_dir().join(".device-code"))
+    );
 
     START_MS.store(now_ms() as u64, std::sync::atomic::Ordering::Relaxed);
 
@@ -593,58 +604,61 @@ fn main() {
             // 云端模式下同时监听 0.0.0.0：手机在同一 WiFi 就直连，
             // 不在同一网才走云端中转。两条路并存，谁快走谁。
             let addr = format!("0.0.0.0:{}", cfg.port);
+            // 先确认端口归属，再启动任何云端请求，避免重复启动时重新登记设备。
+            let listener = match TcpListener::bind(&addr) {
+                Ok(listener) => listener,
+                Err(e) => {
+                    #[cfg(windows)]
+                    {
+                        if e.kind() == std::io::ErrorKind::AddrInUse || e.kind() == std::io::ErrorKind::PermissionDenied {
+                            if console_reopen::request(cfg.port) {
+                                println!("  已通知正在运行的快传重新打开控制台");
+                                return;
+                            }
+                            if console_reopen::legacy(&cfg) {
+                                console_reopen::alert("旧版快传正在运行。请先退出旧版，再启动本机控制台。");
+                                return;
+                            }
+                        }
+                        console_reopen::alert(&format!(
+                            "无法启动快传：端口 {} 不可用。\n未确认该端口属于本机同一台快传设备。请检查是否有其他版本或程序正在占用。\n\n{}",
+                            cfg.port, e
+                        ));
+                    }
+                    println!("  ! 无法监听端口 {}：{}", cfg.port, e);
+                    std::process::exit(1);
+                }
+            };
+            let windows = Arc::new(console_lifetime::Windows::new());
             let app = App {
                 cfg: Arc::new(cfg.clone()),
                 agents: Arc::new(Mutex::new(Vec::new())),
+                #[cfg(not(windows))]
+                windows: Some(windows.clone()),
             };
+            #[cfg(windows)]
+            let console = native_console::Launcher::new(windows.clone(),
+                cfg.device_code.clone(), cfg.port, app.agents.clone());
             let app_probe = app.clone();
             thread::spawn(move || {
                 let list = detect_agents();
                 *app_probe.agents.lock().unwrap() = list;
             });
-            let app_srv = app.clone();
-            let console_url = format!("http://127.0.0.1:{}/?t={}", cfg.port, cfg.token);
-            let lan_url = local_ip().ok().map(|ip| format!("http://{}:{}/?t={}", ip, cfg.port, cfg.token));
             thread::spawn(move || {
-                match TcpListener::bind(&addr) {
-                    Err(e) => {
-                        // 云端模式下绑不上端口必须退出：
-                        // 否则第二份进程会连着同一个云端任务队列，同一条命令被执行两次
-                        println!("  ! 端口 {} 被占用，无法启动控制台: {}", cfg.port, e);
-                        println!("    已有实例在跑？先关掉它，或换 --port");
-                        std::process::exit(1);
-                    }
-                    Ok(l) => {
-                        println!();
-                        println!("  ┌─────────────────────────────────────────");
-                        println!("  │ 控制台  {}", console_url);
-                        if let Some(u) = lan_url {
-                            println!("  │ 局域网  {}", u);
-                        }
-                        println!("  └─────────────────────────────────────────");
-                        // 顺手把控制台在默认浏览器里打开：
-                        // 走 cmd /c start 而不是直接 spawn explorer——
-                        // 有机器上 explorer 被 shell 扩展/注入搞坏时会弹
-                        // 「应用程序无法正常启动(0xc0000142)」，cmd start 走
-                        // ShellExecute 链路更稳，也避免 GUI 崩溃弹窗打扰用户。
-                        {
-                            let mut c = Command::new("cmd");
-                            c.args(["/C", "start", "", &console_url]);
-                            no_window(&mut c);
-                            let _ = c.spawn();
-                        }
-                        for s in l.incoming() {
-                            if let Ok(s) = s {
-                                let a = app_srv.clone();
-                                thread::spawn(move || handle_conn(s, a));
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        println!("  ! 控制台端口 {} 被占用（{}），网页控制台不可用", cfg.port, e);
-                    }
+                for s in listener.incoming().flatten() {
+                    let a = app.clone();
+                    thread::spawn(move || handle_conn(s, a));
                 }
             });
+            console_lifetime::watch(windows.clone());
+            #[cfg(windows)]
+            {
+                let reopen = console.clone();
+                console_reopen::listen(cfg.port, move || reopen.open());
+                console.open();
+            }
+            #[cfg(not(windows))]
+            try_app_browser(&format!("http://127.0.0.1:{}/?t={}", cfg.port, cfg.token));
         }
         run_gateway(cfg);
         return;
@@ -691,6 +705,8 @@ fn main() {
     let app = App {
         cfg: cfg.clone(),
         agents: Arc::new(Mutex::new(Vec::new())),
+        #[cfg(not(windows))]
+        windows: None,
     };
 
     // 后台探测 Agent，不阻塞启动
@@ -731,6 +747,16 @@ fn print_help() {
     println!("  --lan             监听 0.0.0.0，允许手机/局域网访问");
     println!("  --unsafe          不拦截危险命令");
     println!("  --fast            云端轮询用高频率（响应快、调用多；默认是省额度模式）");
+}
+
+fn pairing_values(explicit: String, token: String, saved: Option<String>) -> (String, String) {
+    let code = if explicit.is_empty() {
+        saved.filter(|s| !s.is_empty()).unwrap_or_else(gen_token)
+    } else {
+        explicit
+    };
+    let token = if token.is_empty() { code.clone() } else { token };
+    (code, token)
 }
 
 fn gen_token() -> String {
@@ -855,6 +881,10 @@ fn handle_conn(mut stream: TcpStream, app: App) {
         }
     }
     let body_str = String::from_utf8_lossy(&body).to_string();
+    let sid = json_str(&body_str, "sid").or_else(|| {
+        path_full.split('?').nth(1).and_then(|q| q.split('&')
+            .find_map(|kv| kv.strip_prefix("sid=").map(str::to_string)))
+    }).unwrap_or_else(|| "main".to_string());
 
     if method == "OPTIONS" {
         respond(&mut stream, 204, "", "text/plain");
@@ -878,6 +908,23 @@ fn handle_conn(mut stream: TcpStream, app: App) {
         return;
     }
 
+    #[cfg(windows)]
+    if matches!(path.as_str(), "/" | "/console/window") {
+        respond(&mut stream, 404, "", "text/plain");
+        return;
+    }
+    #[cfg(not(windows))]
+    if path == "/console/window" {
+        if method == "GET" && stream.peer_addr().is_ok_and(|a| a.ip().is_loopback()) {
+            if let Some(windows) = &app.windows {
+                console_lifetime::serve(stream, windows);
+                return;
+            }
+        }
+        respond(&mut stream, 403, "Local console only", "text/plain");
+        return;
+    }
+
     // 云端模式下「没绑账号」就不许干活。
     // 否则手机解绑之后，只要它还记着配对码和局域网地址，直连照样能执行命令 ——
     // 解绑等于没解。放行的那几个是绑定流程必需的（探活、查归属、拿确认码）。
@@ -898,7 +945,7 @@ fn handle_conn(mut stream: TcpStream, app: App) {
         // 调试用：倒出常驻 Shell 的原始输出流
         // 当前活着哪些执行会话（多开用）
         ("GET", "/sessions") => {
-            let items: Vec<String> = list_sessions()
+            let items: Vec<String> = terminal_sessions::list()
                 .into_iter()
                 .map(|(sid, sh)| format!("{{\"sid\":\"{}\",\"shell\":\"{}\"}}", esc(&sid), esc(&sh)))
                 .collect();
@@ -913,6 +960,10 @@ fn handle_conn(mut stream: TcpStream, app: App) {
                 return;
             }
             close_session(sid.trim());
+            if let Err(e) = terminal_sessions::close(sid.trim()) {
+                respond(&mut stream, 400, &format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e)), "application/json");
+                return;
+            }
             respond(&mut stream, 200, "{\"ok\":true}", "application/json");
         }
         // 局域网切换终端环境：记下选择并丢弃当前会话，下次取屏时会用新 shell 重建
@@ -923,20 +974,24 @@ fn handle_conn(mut stream: TcpStream, app: App) {
                 respond(&mut stream, 400, "{\"ok\":false,\"error\":\"unknown shell\"}", "application/json");
                 return;
             }
-            if let Ok(mut g) = TERM_SHELL.lock() {
-                *g = Some(sh.clone());
+            if let Err(e) = terminal_sessions::set_shell(&sid, &sh) {
+                respond(&mut stream, 400, &format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e)), "application/json");
+                return;
             }
-            term_reset();
+            if sid == "main" {
+                if let Ok(mut g) = TERM_SHELL.lock() { *g = Some(sh.clone()); }
+            }
             klog(&format!("    [term] 局域网 /shell 切到 {}", sh));
             let body = format!("{{\"ok\":true,\"shell\":\"{}\"}}", sh);
             respond(&mut stream, 200, &body, "application/json");
         }
         ("GET", "/shell") => {
-            let cur = TERM_SHELL
+            let cur = terminal_sessions::list().into_iter().find(|(id, _)| id == &sid).map(|(_, sh)| sh)
+                .or_else(|| TERM_SHELL
                 .lock()
                 .ok()
                 .and_then(|q| q.clone())
-                .or_else(|| CUR_SHELL.lock().ok().and_then(|q| q.clone()))
+                .or_else(|| CUR_SHELL.lock().ok().and_then(|q| q.clone())))
                 .unwrap_or_else(|| String::from("gitbash"));
             let body = format!("{{\"ok\":true,\"shell\":\"{}\",\"shells\":{}}}", esc(&cur), shells_json());
             respond(&mut stream, 200, &body, "application/json");
@@ -1040,11 +1095,14 @@ fn handle_conn(mut stream: TcpStream, app: App) {
         // ---------------- 局域网流式终端（v1.7 增量通道）----------------
         // 整屏快照：手机进终端页先取这一帧，之后用 /events 增量追。
         ("GET", "/screen") => {
-            let _ = ensure_term();
-            let (q, t) = term_newest();
+            if let Err(e) = terminal_sessions::open(&sid) {
+                respond(&mut stream, 400, &format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e)), "application/json");
+                return;
+            }
+            let (q, t) = terminal_sessions::snapshot(&sid).unwrap_or_default();
             let body = format!(
-                "{{\"ok\":true,\"seq\":{},\"cols\":{},\"rows\":{},\"screen\":\"{}\"}}",
-                q, TERM_COLS, TERM_ROWS, esc(&t)
+                "{{\"ok\":true,\"sessionProtocol\":1,\"running\":{},\"seq\":{},\"cols\":{},\"rows\":{},\"screen\":\"{}\"}}",
+                terminal_sessions::running(&sid), q, TERM_COLS, TERM_ROWS, esc(&t)
             );
             respond(&mut stream, 200, &body, "application/json");
         }
@@ -1055,12 +1113,20 @@ fn handle_conn(mut stream: TcpStream, app: App) {
                 respond(&mut stream, 400, "{\"ok\":false,\"error\":\"empty text\"}", "application/json");
                 return;
             }
-            match term_input(&text) {
+            match terminal_sessions::input(&sid, &text) {
                 Ok(_) => respond(&mut stream, 200, "{\"ok\":true}", "application/json"),
                 Err(e) => {
                     let body = format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e));
                     respond(&mut stream, 500, &body, "application/json");
                 }
+            }
+        }
+        ("POST", "/session_restart") => {
+            let sh = terminal_sessions::list().into_iter().find(|(id, _)| id == &sid)
+                .map(|(_, sh)| sh).unwrap_or_else(exec_shell_kind);
+            match terminal_sessions::set_shell(&sid, &sh) {
+                Ok(()) => respond(&mut stream, 200, "{\"ok\":true}", "application/json"),
+                Err(e) => respond(&mut stream, 400, &format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e)), "application/json"),
             }
         }
         // SSE：一条长连接，逐帧推整屏快照；?since=<seq> 断线续传
@@ -1073,7 +1139,7 @@ fn handle_conn(mut stream: TcpStream, app: App) {
                     }
                 }
             }
-            if let Err(e) = ensure_term() {
+            if let Err(e) = terminal_sessions::open(&sid) {
                 let body = format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e));
                 respond(&mut stream, 500, &body, "application/json");
                 return;
@@ -1088,12 +1154,12 @@ fn handle_conn(mut stream: TcpStream, app: App) {
             klog(&format!("    [sse] /events 连上 since={}", since));
             let mut last_beat = now_ms();
             loop {
-                let (q, t) = term_drain(since);
-                if !t.is_empty() {
+                let Some((q, t)) = terminal_sessions::snapshot(&sid) else { break };
+                if q > since && !t.is_empty() {
                     since = q;
                     let ev = format!(
-                        "id: {}\ndata: {{\"seq\":{},\"screen\":\"{}\"}}\n\n",
-                        q, q, esc(&t)
+                        "id: {}\ndata: {{\"seq\":{},\"running\":{},\"screen\":\"{}\"}}\n\n",
+                        q, q, terminal_sessions::running(&sid), esc(&t)
                     );
                     if stream.write_all(ev.as_bytes()).is_err() { break; }
                     if stream.flush().is_err() { break; }
@@ -1135,9 +1201,7 @@ fn handle_conn(mut stream: TcpStream, app: App) {
                     // 两个方向都要同步：绑上了要让 /status 跟着变 true，
                     // 解绑了也要变 false —— 只升不降的话，解绑后控制台会一直
                     // 显示「已绑定」，也不会退回绑定页。
-                    let b = resp_bound(&r);
-                    *IS_BOUND.lock().unwrap_or_else(|e| e.into_inner()) = b;
-                    *POLLED.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                    apply_binding(&r);
                     respond(&mut stream, 200, &r, "application/json")
                 }
                 Err(e) => {
@@ -1161,12 +1225,13 @@ fn handle_conn(mut stream: TcpStream, app: App) {
             let body = format!("{{\"action\":\"device_self_release\",\"deviceCode\":\"{}\"}}",
                 gw_json_url(&app.cfg.device_code));
             match gw_call(&app.cfg.gw_url, &key, &body) {
-                Ok(r) => {
+                Ok(r) if top_bool(&r, "ok") == Some(true) => {
                     // 解绑是本地立刻生效的动作，别等下一轮轮询：直接把状态改掉，
                     // /status 立刻变 false，控制台的 loadConfirm 就会退回绑定页。
                     *IS_BOUND.lock().unwrap_or_else(|e| e.into_inner()) = false;
                     respond(&mut stream, 200, &r, "application/json")
                 }
+                Ok(_) => respond(&mut stream, 502, "{\"ok\":false,\"error\":\"云端未确认解绑\"}", "application/json"),
                 Err(e) => {
                     let b = format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e));
                     respond(&mut stream, 500, &b, "application/json");
@@ -1174,22 +1239,22 @@ fn handle_conn(mut stream: TcpStream, app: App) {
             }
         }
         // ---- 网页控制台 ----
+        #[cfg(not(windows))]
         ("GET", "/") => {
             // 还没绑账号就只给「绑定页」：配对码 + 动态码。
             // 判据用 cfg.gw && !cfg.lan（真的是云端模式），不能用 gw_url 是否为空 ——
             // 启动时会给 gw_url 填默认值，--lan 单独用时也算云端模式。
             //
-            // 第一次访问时如果还没问过云端，就当场问一次（几百毫秒）：
-            // 问完再决定给哪一页，既不会让已绑定的设备闪绑定页，
-            // 也不会让未绑定的设备错误地看到完整控制台。
-            if app.cfg.gw && !app.cfg.lan && !*POLLED.lock().unwrap_or_else(|e| e.into_inner()) {
+            // 本机窗口由绑定页异步查询归属，其他入口保留原有的首次查询。
+            let track = app.windows.is_some() && token_hdr == app.cfg.token
+                && stream.peer_addr().is_ok_and(|a| a.ip().is_loopback());
+            if !track && app.cfg.gw && !app.cfg.lan && !*POLLED.lock().unwrap_or_else(|e| e.into_inner()) {
                 if let Some(k) = gw_cred() {
                     let body = format!("{{\"action\":\"device_self_status\",\"deviceCode\":\"{}\"}}",
                         gw_json_url(&app.cfg.device_code));
                     match gw_call(&app.cfg.gw_url, &k, &body) {
                         Ok(r) => {
-                            *IS_BOUND.lock().unwrap_or_else(|e| e.into_inner()) = resp_bound(&r);
-                            *POLLED.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                            apply_binding(&r);
                         }
                         Err(e) => {
                             // 查不到归属（凭据缺失/云端不通）不能当成「已绑定」，
@@ -1206,7 +1271,8 @@ fn handle_conn(mut stream: TcpStream, app: App) {
             let show_bind = app.cfg.gw && !app.cfg.lan
                 && !*IS_BOUND.lock().unwrap_or_else(|e| e.into_inner());
             let html = if show_bind { BIND_HTML } else { CONSOLE_HTML };
-            respond(&mut stream, 200, html, "text/html; charset=utf-8");
+            let html = html.replace("<!--window-lifetime-->", if track { console_lifetime::SCRIPT } else { "" });
+            respond(&mut stream, 200, &html, "text/html; charset=utf-8");
         }
         ("GET", "/favicon.ico") => {
             respond(&mut stream, 204, "", "text/plain");
@@ -1231,7 +1297,7 @@ fn handle_conn(mut stream: TcpStream, app: App) {
             let (cc, left, bound) = confirm_state();
             let body = format!(
                 "{{\"ok\":true,\"version\":\"{}\",\"code\":\"{}\",\"mode\":\"{}\",\"modeLabel\":\"{}\",\"port\":{},\"gateway\":\"{}\",\"uptimeMs\":{},\"agents\":{},\"bound\":{},\"confirmCode\":\"{}\",\"confirmLeftSec\":{},\"lanLastSec\":{}}}",
-                VERSION, esc(&app.cfg.token), mode, mode_label, app.cfg.port,
+                VERSION, esc(if app.cfg.gw { &app.cfg.device_code } else { &app.cfg.token }), mode, mode_label, app.cfg.port,
                 esc(&app.cfg.gw_url), uptime, agents_json(&agents),
                 bound, esc(&cc), left, lan_last_sec()
             );
@@ -1345,24 +1411,38 @@ fn handle_conn(mut stream: TcpStream, app: App) {
                     return;
                 }
             };
+            if content.len() > 200_000 || std::fs::metadata(&c.path).map(|m| m.len() > 200_000).unwrap_or(false) {
+                respond(&mut stream, 400, "{\"ok\":false,\"error\":\"配置超过编辑上限，请在电脑端修改\"}", "application/json");
+                return;
+            }
             // 读原文件，把 __KC_MASKED__ 还原成真实值，否则会把 Key 写成占位符
             let content = if content.contains(MASK) && c.path.is_file() {
                 match std::fs::read_to_string(&c.path) {
                     Ok(old) => restore_masked(&content, &old),
-                    Err(_) => content,
+                    Err(_) => {
+                        respond(&mut stream, 500, "{\"ok\":false,\"error\":\"无法读取原配置，已取消保存\"}", "application/json");
+                        return;
+                    }
                 }
             } else {
                 content
             };
+            if content.contains(MASK) {
+                respond(&mut stream, 400, "{\"ok\":false,\"error\":\"无法还原密钥字段，请重新读取配置\"}", "application/json");
+                return;
+            }
 
             // 写之前先备份一份，改坏了能找回
             let bak = if c.path.is_file() {
                 let b = c.path.with_extension(format!("bak-{}",
                     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs()).unwrap_or(0)));
+                        .map(|d| d.as_nanos()).unwrap_or(0)));
                 match std::fs::copy(&c.path, &b) {
                     Ok(_) => Some(b),
-                    Err(_) => None,
+                    Err(_) => {
+                        respond(&mut stream, 500, "{\"ok\":false,\"error\":\"备份失败，原配置未修改\"}", "application/json");
+                        return;
+                    }
                 }
             } else { None };
 
@@ -1381,6 +1461,65 @@ fn handle_conn(mut stream: TcpStream, app: App) {
                 }
                 Err(e) => {
                     let body = format!("{{\"ok\":false,\"error\":\"写入失败: {}\"}}", esc(&e.to_string()));
+                    respond(&mut stream, 500, &body, "application/json");
+                }
+            }
+        }
+        // 读取任意文本文件给手机端「文件回看」用。
+        // 安全三层：① 全局 token 校验（配对成功才有 token）② 只认文本扩展名、拒二进制与已知密钥文件
+        // ③ 敏感字段脱敏 + 超长截断。目录穿越本身不拦（用户要能看任意文件），但密钥文件一律拒绝。
+        ("POST", "/file_read") => {
+            let raw = json_str(&body_str, "path").unwrap_or_default();
+            let p = Path::new(raw.trim());
+            if raw.trim().is_empty() {
+                respond(&mut stream, 400, "{\"ok\":false,\"error\":\"empty path\"}", "application/json");
+                return;
+            }
+            // 相对路径按当前会话工作目录解析
+            let full = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                let cwd = get_cwd();
+                if cwd.is_empty() { p.to_path_buf() } else { Path::new(&cwd).join(p) }
+            };
+            let name = full.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+            // 已知密钥/凭据文件：直接拒，不进预览
+            let secret_names = [".cloudbase-apikey", "key.json", "credentials.json", "id_rsa",
+                ".env", ".env.local", "secrets.json", "token.txt", "apikey.txt"];
+            if secret_names.iter().any(|s| name == *s) {
+                respond(&mut stream, 403, "{\"ok\":false,\"error\":\"出于安全考虑，密钥文件不允许远程查看\"}", "application/json");
+                return;
+            }
+            // 只认常见文本扩展名，避免把 exe/dll/图片读成乱码塞满手机
+            let ext = full.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let text_exts = ["txt","md","json","js","ts","jsx","tsx","vue","html","htm","css","scss",
+                "xml","yml","yaml","toml","ini","cfg","conf","py","rs","go","java","kt","c","cpp",
+                "h","hpp","cs","rb","php","sh","ps1","bat","cmd","sql","log","csv","gitignore","lock"];
+            if !ext.is_empty() && !text_exts.contains(&ext.as_str()) {
+                respond(&mut stream, 415, "{\"ok\":false,\"error\":\"不支持预览这种文件类型\"}", "application/json");
+                return;
+            }
+            if !full.is_file() {
+                respond(&mut stream, 404, "{\"ok\":false,\"error\":\"文件不存在或不是文件\"}", "application/json");
+                return;
+            }
+            match std::fs::read(&full) {
+                Ok(bytes) => {
+                    // 先按 UTF-8 解；失败再试 GBK 常见场景下的 lossy
+                    let mut text = String::from_utf8(bytes.clone()).unwrap_or_else(|_| String::from_utf8_lossy(&bytes).to_string());
+                    const MAX: usize = 200_000;
+                    let truncated = text.len() > MAX;
+                    if truncated { text = truncate_bytes(&text, MAX).to_string(); }
+                    let masked = mask_secrets(&text);
+                    let body = format!(
+                        "{{\"ok\":true,\"path\":\"{}\",\"name\":\"{}\",\"content\":\"{}\",\"truncated\":{},\"bytes\":{},\"masked\":{}}}",
+                        esc(&full.to_string_lossy()), esc(&full.file_name().unwrap_or_default().to_string_lossy()),
+                        esc(&masked), truncated, bytes.len(), masked.contains(MASK)
+                    );
+                    respond(&mut stream, 200, &body, "application/json");
+                }
+                Err(e) => {
+                    let body = format!("{{\"ok\":false,\"error\":\"读取失败: {}\"}}", esc(&e.to_string()));
                     respond(&mut stream, 500, &body, "application/json");
                 }
             }
@@ -1438,7 +1577,7 @@ fn handle_conn(mut stream: TcpStream, app: App) {
 
             let args = agent_args(&exe, &text);
 
-            klog(&format!("    [本地 agent] {} {:?}", exe, args));
+            klog("    [本地 agent] 开始请求");
             let started = now_ms();
             match run_headless(&exe, &args, 180000) {
                 Ok(raw) => {
@@ -1620,7 +1759,13 @@ const AGENTS: &[(&str, &[&str])] = &[
     ("Gemini CLI", &["gemini.cmd", "gemini.exe", "gemini"]),
     ("Aider", &["aider.cmd", "aider.exe", "aider"]),
     ("Ollama", &["ollama.exe", "ollama"]),
-    ("Cursor CLI", &["cursor.cmd", "cursor.exe", "cursor"]),
+    ("Cursor CLI", &["cursor-agent.cmd", "cursor-agent.exe", "cursor-agent", "cursor.cmd", "cursor.exe"]),
+    // 2026 年国内主流的「能干活」CLI Agent，都是单次提问→改文件那种
+    ("Kimi Code", &["kimi.cmd", "kimi.exe", "kimi"]),
+    ("Qoder CLI", &["qoder.cmd", "qoder.exe", "qoder", "qoderclicn.cmd", "qoderclicn.exe", "qoderclicn"]),
+    ("OpenCode", &["opencode.cmd", "opencode.exe", "opencode"]),
+    ("Antigravity", &["agy.cmd", "agy.exe", "agy"]),
+    ("ZCode", &["zcode.cmd", "zcode.exe", "zcode"]),
 ];
 
 // 搜索根目录：PATH + 常见安装位置（桌面应用不在 PATH 里）
@@ -1636,9 +1781,15 @@ fn search_roots() -> Vec<std::path::PathBuf> {
     if let Ok(v) = env::var("LOCALAPPDATA") {
         extra.push(format!("{}\\Programs", v));
         extra.push(format!("{}\\hermes\\bin", v));
+        extra.push(format!("{}\\agy\\bin", v));        // Antigravity CLI 官方安装位
+        extra.push(format!("{}\\.local\\bin", v));
     }
     if let Ok(v) = env::var("APPDATA") {
         extra.push(format!("{}\\npm", v));
+    }
+    if let Ok(v) = env::var("USERPROFILE") {
+        extra.push(format!("{}\\.local\\bin", v));    // Kimi / ZCode / agy 官方脚本装这里
+        extra.push(format!("{}\\.qoder\\bin", v));
     }
     if let Ok(v) = env::var("ProgramFiles") {
         extra.push(v.clone());
@@ -1813,6 +1964,15 @@ fn config_allowlist() -> Vec<CfgItem> {
         CfgItem { id: "codex-config", agent: "Codex CLI", label: "配置", path: h.join(".codex").join("config.toml") },
         CfgItem { id: "dsh-patch", agent: "DeepSeek Harness", label: "补丁配置", path: h.join(".dsh").join("cordis.patch.yml") },
         CfgItem { id: "hermes-config", agent: "Hermes", label: "配置", path: l.join("hermes").join("config.yaml") },
+        // 2026-12-18：新接入的几家 CLI。权限/模式由用户改这些文件决定，
+        // 快传不替用户写死 yolo/auto。只放非敏感配置，密钥值由 mask_secrets 打码。
+        CfgItem { id: "kimi-config", agent: "Kimi Code", label: "配置(权限/模型)", path: h.join(".kimi-code").join("config.toml") },
+        CfgItem { id: "qoder-settings", agent: "Qoder CLI", label: "用户设置", path: h.join(".qoder").join("settings.json") },
+        CfgItem { id: "opencode-config", agent: "OpenCode", label: "配置(权限/模型)", path: h.join(".config").join("opencode").join("opencode.json") },
+        CfgItem { id: "opencode-configc", agent: "OpenCode", label: "配置(jsonc)", path: h.join(".config").join("opencode").join("opencode.jsonc") },
+        CfgItem { id: "agy-settings", agent: "Antigravity", label: "配置(权限)", path: h.join(".gemini").join("antigravity-cli").join("settings.json") },
+        CfgItem { id: "zcode-config", agent: "ZCode", label: "配置(权限/模式)", path: h.join(".zcode").join("cli").join("config.json") },
+        CfgItem { id: "agents-md", agent: "全局", label: "AGENTS.md 指令", path: h.join("AGENTS.md") },
     ]
 }
 /// 单个智能体版本探测上限
@@ -2090,6 +2250,44 @@ fn no_window(c: &mut Command) {
 }
 #[cfg(not(windows))]
 fn no_window(_c: &mut Command) {}
+
+/// 找本机浏览器可执行文件，优先 Edge，其次 Chrome。
+/// 先检查 Edge 的所有安装位置，再考虑 Chrome。
+#[cfg(not(windows))]
+fn find_browser() -> Option<String> {
+    let pf = env::var("ProgramFiles").unwrap_or_else(|_| String::from(r"C:\Program Files"));
+    let pf86 = env::var("ProgramFiles(x86)").unwrap_or_else(|_| String::from(r"C:\Program Files (x86)"));
+    let local = env::var("LOCALAPPDATA").unwrap_or_default();
+    for rel in [r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe"] {
+        for base in [&pf, &pf86, &local] {
+            if base.is_empty() { continue; }
+            let path = Path::new(base).join(rel);
+            if path.is_file() { return Some(path.to_string_lossy().into_owned()); }
+        }
+    }
+    None
+}
+
+/// 用浏览器「应用窗口模式」打开控制台：没有地址栏、没有标签页，
+/// 返回值仅代表浏览器进程启动，窗口是否打开由控制台连接确认。
+#[cfg(not(windows))]
+fn try_app_browser(url: &str) -> bool {
+    if let Some(browser) = find_browser() {
+        // 注意：这里不能加 CREATE_NO_WINDOW（no_window）——那个标志会连浏览器的
+        // GUI 窗口一起隐藏掉，用户就什么都看不到了。只有回退分支的 cmd 才需要它。
+        let mut c = Command::new(&browser);
+        c.args([
+            &format!("--app={}", url),
+            "--new-window",
+            "--window-size=1180,860",
+            "--window-position=90,60",
+            "--no-first-run",
+            "--no-default-browser-check",
+        ]);
+        if c.spawn().is_ok() { return true; }
+    }
+    false
+}
 
 fn curl(method: &str, url: &str, key: &str, body: Option<&str>) -> Result<String, String> {
     let mut args: Vec<String> = vec![
@@ -2462,6 +2660,7 @@ fn device_enroll(url: &str, code: &str, secret: &str, confirm: &str) -> Result<S
     let r = gw_call(url, "", &body)?;
     if let Some(tok) = json_str(&r, "token") {
         if !tok.is_empty() {
+            apply_binding(&r);
             return Ok(tok);
         }
     }
@@ -2478,9 +2677,12 @@ fn gw_call(url: &str, key: &str, body: &str) -> Result<String, String> {
     // %TEMP% 也可能不可写。改成请求体、响应体、stderr 全落 exe 同目录的文件。
     let dir = exe_dir();
     let pid = std::process::id();
-    let req = dir.join(format!(".kc-req-{}.json", pid));
-    let rsp = dir.join(format!(".kc-rsp-{}.json", pid));
-    let errf = dir.join(format!(".kc-err-{}.txt", pid));
+    // 控制台查绑定与长轮询可并行，不能共享同一组请求文件。
+    static REQUEST_ID: AtomicU64 = AtomicU64::new(0);
+    let request_id = REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+    let req = dir.join(format!(".kc-req-{pid}-{request_id}.json"));
+    let rsp = dir.join(format!(".kc-rsp-{pid}-{request_id}.json"));
+    let errf = dir.join(format!(".kc-err-{pid}-{request_id}.txt"));
     std::fs::write(&req, body).map_err(|e| format!("写请求体失败: {}", e))?;
     let _ = std::fs::remove_file(&rsp);
     let ef = std::fs::File::create(&errf).map_err(|e| format!("建 stderr 文件失败: {}", e))?;
@@ -2518,11 +2720,7 @@ fn gw_json_url(s: &str) -> String {
 
 fn run_gateway(mut cfg: Config) {
     let dir = exe_dir();
-    let code = if !cfg.device_code.is_empty() {
-        cfg.device_code.clone()
-    } else {
-        read_trim(&dir.join(".device-code")).unwrap_or_else(gen_token)
-    };
+    let code = cfg.device_code.clone();
     let _ = std::fs::write(dir.join(".device-code"), &code);
     if cfg.gw_url.is_empty() {
         // 开箱即用：不带 --gw 时走项目默认网关
@@ -2539,19 +2737,26 @@ fn run_gateway(mut cfg: Config) {
     };
     if cred.is_empty() {
         let secret = device_secret(&dir);
-        let (cc, _left, _bound) = confirm_state();
-        match device_enroll(&cfg.gw_url, &code, &secret, &cc) {
-            Ok(tok) => {
-                let _ = std::fs::write(dir.join(".device-token"), &tok);
-                cred = tok;
-            }
-            Err(e) => {
-                // 换不到令牌也要把话说清楚：常见的三种原因
-                eprintln!("  设备登记失败：{}", e);
-                eprintln!("    1) 云端还没部署新版 kuaichuan-relay（缺 device_auth）");
-                eprintln!("    2) 这台电脑的配对码已被别的机器占用（删掉 .device-secret 重来）");
-                eprintln!("    3) 网络到不了网关");
-                eprintln!("  仍然继续：控制台可用，但云端指令收不到。");
+        let mut delay = 2;
+        loop {
+            let (cc, _, _) = confirm_state();
+            match device_enroll(&cfg.gw_url, &code, &secret, &cc) {
+                Ok(tok) => {
+                    if std::fs::write(dir.join(".device-token"), &tok).is_err() {
+                        eprintln!("  无法保存设备令牌，请检查程序目录的写入权限");
+                    }
+                    cred = tok;
+                    break;
+                }
+                Err(e) if e.contains("device secret mismatch") => {
+                    eprintln!("  设备身份不匹配，已停止登记。请核对本机配对文件，不要删除原口令。");
+                    return;
+                }
+                Err(_) => {
+                    eprintln!("  云端登记暂未成功，{} 秒后重试。", delay);
+                    thread::sleep(Duration::from_secs(delay));
+                    delay = (delay * 2).min(60);
+                }
             }
         }
     }
@@ -2560,7 +2765,7 @@ fn run_gateway(mut cfg: Config) {
     println!("  快传 · 电脑控制端（网关模式） v{}", VERSION);
     println!("==============================================");
     println!("  网关     : {}", cfg.gw_url);
-    println!("  配对码   : {}", code);
+    println!("  配对码与动态确认码请在本机控制台查看");
     println!("  危险命令 : {}", if cfg.unsafe_mode { "不拦截（--unsafe）" } else { "拦截" });
     println!("  主机     : {} ({})", hostname(), username());
 
@@ -2587,6 +2792,11 @@ fn run_gateway(mut cfg: Config) {
         let _ = c.spawn();
     }
 
+    // 兼容登记响应未提供 bound 的旧中继。不要把“尚未查询”当成“已解绑”。
+    if !*POLLED.lock().unwrap_or_else(|e| e.into_inner()) {
+        let q = format!("{{\"action\":\"device_self_status\",\"deviceCode\":\"{}\"}}", gw_json_url(&code));
+        if let Ok(reply) = gw_call(&cfg.gw_url, &cred, &q) { apply_binding(&reply); }
+    }
     // 自检
     match gw_call(&cfg.gw_url, &cred, "{\"action\":\"ping\"}") {
         Ok(r) => println!("  网关自检 : {}", r.trim()),
@@ -2597,12 +2807,13 @@ fn run_gateway(mut cfg: Config) {
 
     // 生成 6 位绑定确认码（10 分钟一换，未绑定期间一直有效）
     {
-        let (cc, left, bound) = confirm_state();
+        let (_, _, bound) = confirm_state();
         if bound {
             println!("  已绑定账号，无需确认码");
+        } else if *POLLED.lock().unwrap_or_else(|e| e.into_inner()) {
+            println!("  等待小程序「云端添加」确认绑定");
         } else {
-            println!("  绑定确认码: {}（{} 分钟内有效，过期自动换新）", cc, left / 60);
-            println!("             在手机小程序「账号」页输入它完成绑定");
+            println!("  尚未确认绑定状态，正在重试");
         }
     }
     println!("==============================================");
@@ -2611,7 +2822,8 @@ fn run_gateway(mut cfg: Config) {
     // 前台同步扫会把「双击到能用」拖到 20 秒。这里先报空，12 秒后的那个心跳
     // 会走下面的重扫分支把完整列表补上。
     let mut hb_agents = agents_json(&[]);
-    let mut last_term_seq: u64 = 0;
+    let mut term_sent = std::collections::HashMap::<String, u64>::new();
+    let mut term_done = std::collections::HashMap::<String, String>::new();
     let mut last_hb: u128 = 0;
     let mut last_scan: u128 = 0;
     let start = Instant::now();
@@ -2637,7 +2849,7 @@ fn run_gateway(mut cfg: Config) {
             let (cc_now, _left, bound) = confirm_state();
             let cc_report = if bound { String::new() } else { cc_now };
             let body = format!(
-                "{{\"action\":\"heartbeat\",\"deviceCode\":\"{}\",\"name\":\"{}\",\"agents\":{},\"lanIp\":\"{}\",\"lanPort\":{},\"confirmCode\":\"{}\"}}",
+                "{{\"action\":\"heartbeat\",\"sessionProtocol\":1,\"configProtocol\":1,\"deviceCode\":\"{}\",\"name\":\"{}\",\"agents\":{},\"lanIp\":\"{}\",\"lanPort\":{},\"confirmCode\":\"{}\"}}",
                 esc(&code), esc(&hostname()), hb_agents, esc(&lan), cfg.port, esc(&cc_report)
             );
             if let Err(e) = gw_call(&cfg.gw_url, &cred, &body) {
@@ -2675,46 +2887,18 @@ fn run_gateway(mut cfg: Config) {
                     WAKE_BURST.store(KC_WAKE_BURST, Ordering::Relaxed);
                     println!("  → 云端有活儿，进入 {} 轮快轮询", KC_WAKE_BURST);
                 }
+                // Only a successful, explicit ownership answer changes the local gate.
+                // Older relays require a separate status call.
+                if !apply_binding(&resp) {
+                    let q = format!("{{\"action\":\"device_self_status\",\"deviceCode\":\"{}\"}}", gw_json_url(&code));
+                    if let Ok(r) = gw_call(&cfg.gw_url, &cred, &q) { apply_binding(&r); }
+                }
+                if top_bool(&resp, "ok") != Some(true) || !*IS_BOUND.lock().unwrap_or_else(|e| e.into_inner()) {
+                    thread::sleep(Duration::from_millis(KC_WAKE_GAP_MS));
+                    continue;
+                }
                 for d in list_objects_in(&resp, "commands") {
                     gw_handle(&cfg.gw_url, &cred, &code, &cfg, &d);
-                }
-
-                // ---- 绑定状态变化提示 ----
-                // 注意：sync 的响应里通常【没有】bound 字段，false 不代表「已解绑」，
-                // 所以这里只认 true（升），不拿 false 去覆盖。
-                // 真正判定解绑走 /owner（device_self_status），那里能拿到 owner 本身。
-                let now_bound = resp_bound(&resp);
-                *POLLED.lock().unwrap_or_else(|e| e.into_inner()) = true;
-                if now_bound {
-                    let mut was = IS_BOUND.lock().unwrap_or_else(|e| e.into_inner());
-                    if !*was {
-                        *was = true;
-                        println!("  ✓ 设备已绑定到你的账号");
-                    }
-                }
-
-                // 每 10 轮（约 15~30 秒）主动问一次归属，两个方向都更新。
-                // 手机那边解绑后，这里必须跟着变 false —— 否则本地还当自己绑着，
-                // 「未绑定就拒绝执行命令」这道闸门根本不会合上。
-                {
-                    let mut tick = BOUND_TICK.lock().unwrap_or_else(|e| e.into_inner());
-                    *tick += 1;
-                    if *tick % 10 == 0 {
-                        let q = format!("{{\"action\":\"device_self_status\",\"deviceCode\":\"{}\"}}",
-                            gw_json_url(&code));
-                        if let Ok(r) = gw_call(&cfg.gw_url, &cred, &q) {
-                            let b = resp_bound(&r);
-                            let mut was = IS_BOUND.lock().unwrap_or_else(|e| e.into_inner());
-                            if *was != b {
-                                *was = b;
-                                if b {
-                                    println!("  ✓ 设备已绑定到你的账号");
-                                } else {
-                                    println!("  ! 设备已解绑：现在只放行绑定页，命令全部拒绝");
-                                }
-                            }
-                        }
-                    }
                 }
 
                 // ---- 终端：shell 切换 / 重启 ----
@@ -2740,10 +2924,9 @@ fn run_gateway(mut cfg: Config) {
                         Some(c) if c != sh.as_str() => {
                             klog(&format!("    [终端] 切换 shell -> {} (原 {})", sh, c));
                             if let Ok(mut g) = TERM_SHELL.lock() {
-                                *g = Some(sh);
+                                *g = Some(sh.clone());
                             }
-                            term_reset();
-                            let _ = ensure_term();
+                            let _ = terminal_sessions::set_shell("main", &sh);
                         }
                         _ => {}
                     }
@@ -2756,8 +2939,7 @@ fn run_gateway(mut cfg: Config) {
                             *last = ra;
                             if !first {
                                 klog("    [终端] 收到重启请求，重建会话");
-                                term_reset();
-                                let _ = ensure_term();
+                                let _ = terminal_sessions::set_shell("main", &exec_shell_kind());
                                 let body = format!(
                                     "{{\"action\":\"term_push\",\"deviceCode\":\"{}\",\"seq\":{},\"text\":\"\"}}",
                                     esc(&code),
@@ -2787,7 +2969,7 @@ fn run_gateway(mut cfg: Config) {
                     let headless = json_str(&d, "headless").unwrap_or_else(|| "1".to_string());
                     if headless != "0" {
                         let args = agent_args(&exe, &text);
-                        klog(&format!("    [agent] headless: {} {:?}", exe, args));
+                        klog("    [agent] headless 开始请求");
                         let out = run_headless(&exe, &args, 150000);
                         let reply = match out {
                             Ok(s) => {
@@ -2834,11 +3016,36 @@ fn run_gateway(mut cfg: Config) {
                         let _ = gw_call(&cfg.gw_url, &cred, &ack);
                         continue;
                     }
+                    let sid = json_str(&d, "sid").unwrap_or_else(|| "main".into());
                     let data = json_str(&d, "data").unwrap_or_default();
-                    if data.is_empty() { continue; }
-                    if ensure_term().is_ok() && term_write(&data).is_ok() {
-                        let ack = format!("{{\"action\":\"term_ack\",\"id\":\"{}\"}}", gw_json_url(&id));
-                        let _ = gw_call(&cfg.gw_url, &cred, &ack);
+                    let op = json_str(&d, "op").unwrap_or_else(|| "input".into());
+                    let result = if let Some(error) = term_done.get(&id) {
+                        if error.is_empty() { Ok(()) } else { Err(error.clone()) }
+                    } else if json_num(&d, "expiresAt").map(|t| (t as u128) < now_ms()).unwrap_or(false) {
+                        Err("终端操作已过期，请检查连接后重试".into())
+                    } else { match op.as_str() {
+                        "open" => terminal_sessions::open(&sid),
+                        "close" if sid != "main" => {
+                            close_session(&sid);
+                            term_sent.remove(&sid);
+                            terminal_sessions::close(&sid)
+                        },
+                        "shell" => terminal_sessions::set_shell(&sid, &json_str(&d, "shell").unwrap_or_default()),
+                        "restart" => {
+                            let shell = terminal_sessions::list().into_iter().find(|(s, _)| s == &sid)
+                                .map(|(_, sh)| sh).unwrap_or_else(exec_shell_kind);
+                            terminal_sessions::set_shell(&sid, &shell)
+                        },
+                        "input" => terminal_sessions::input(&sid, &data),
+                        _ => Err("未知终端操作".into()),
+                    }};
+                    if let Err(e) = &result { klog(&format!("[term] {}: {}", sid, e)); }
+                    let error = result.err().unwrap_or_default();
+                    term_done.insert(id.clone(), error.clone());
+                    let ack = format!("{{\"action\":\"term_ack\",\"id\":\"{}\",\"error\":\"{}\"}}",
+                        gw_json_url(&id), esc(&error));
+                    if let Ok(r) = gw_call(&cfg.gw_url, &cred, &ack) {
+                        if r.contains("\"ok\":true") { term_done.remove(&id); }
                     }
                 }
             }
@@ -2849,18 +3056,18 @@ fn run_gateway(mut cfg: Config) {
         }
 
         // ---- 终端：推送新输出（每次循环都推，不再隔一轮）----
-        let (cur, chunk) = term_drain(last_term_seq);
-        if !chunk.is_empty() {
-            last_term_seq = cur;
+        for (sid, _) in terminal_sessions::list() {
+            let Some((cur, chunk)) = terminal_sessions::snapshot(&sid) else { continue };
+            if chunk.is_empty() || cur <= *term_sent.get(&sid).unwrap_or(&0) { continue; }
             let body = format!(
-                "{{\"action\":\"term_push\",\"deviceCode\":\"{}\",\"seq\":{},\"text\":\"{}\"}}",
-                esc(&code), cur, esc(&chunk)
+                "{{\"action\":\"term_push\",\"deviceCode\":\"{}\",\"sid\":\"{}\",\"seq\":{},\"running\":{},\"text\":\"{}\"}}",
+                esc(&code), esc(&sid), cur, terminal_sessions::running(&sid), esc(&chunk)
             );
-            if let Err(e) = gw_call(&cfg.gw_url, &cred, &body) {
-                println!("  ! 终端输出推送失败: {}", e);
+            match gw_call(&cfg.gw_url, &cred, &body) {
+                Ok(r) if r.contains("\"ok\":true") => { term_sent.insert(sid, cur); },
+                Ok(_) => klog("[term] 中继拒绝画面，稍后重试"),
+                Err(e) => println!("  ! 终端输出推送失败: {}", e),
             }
-        } else {
-            last_term_seq = cur;
         }
         // 不再固定 sleep 1200ms：sync 长轮询已承担等待；有数据时立刻进入下一轮。
         // 但省额度模式下 hold 只有几秒，不补一段间隔就成了每 5 秒一次调用；
@@ -2881,6 +3088,48 @@ fn gw_update(url: &str, key: &str, id: &str, set_fields: &str) {
     }
 }
 
+fn config_rpc(cfg: &Config, payload: &str) -> Result<String, String> {
+    let action = json_str(payload, "action").unwrap_or_default();
+    let (method, path) = match action.as_str() {
+        "configs" => ("GET", "/configs"),
+        "config_read" => ("POST", "/config_read"),
+        "config_write" => ("POST", "/config_write"),
+        _ => return Err("不支持的配置操作".into()),
+    };
+    if payload.len() > 1_200_000 { return Err("配置请求过大".into()); }
+    let mut stream = TcpStream::connect(("127.0.0.1", cfg.port)).map_err(|e| e.to_string())?;
+    stream.set_read_timeout(Some(Duration::from_secs(15))).map_err(|e| e.to_string())?;
+    stream.set_write_timeout(Some(Duration::from_secs(15))).map_err(|e| e.to_string())?;
+    let request = format!("{} {} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-KC-Token: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        method, path, cfg.token, payload.len(), payload);
+    stream.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
+    let reply = read_local_response(&mut stream)?;
+    reply.split_once("\r\n\r\n").map(|(_, body)| body.to_string()).ok_or("配置响应不完整".into())
+}
+
+fn read_local_response(stream: &mut TcpStream) -> Result<String, String> {
+    let mut data = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        if let Some(end) = find_sub(&data, b"\r\n\r\n") {
+            let header = String::from_utf8_lossy(&data[..end]);
+            let length = header.lines().find_map(|line| {
+                let (k, v) = line.split_once(':')?;
+                if k.eq_ignore_ascii_case("content-length") { v.trim().parse::<usize>().ok() } else { None }
+            }).ok_or("响应缺少 Content-Length")?;
+            if length > 1_500_000 { return Err("配置响应过大".into()); }
+            if data.len() >= end + 4 + length {
+                data.truncate(end + 4 + length);
+                return String::from_utf8(data).map_err(|e| e.to_string());
+            }
+        }
+        if data.len() > 1_510_000 { return Err("配置响应过大".into()); }
+        let n = stream.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 { return Err("配置响应不完整".into()); }
+        data.extend_from_slice(&buf[..n]);
+    }
+}
+
 fn gw_handle(url: &str, key: &str, code: &str, cfg: &Config, doc: &str) {
     let id = match doc_id(doc) { Some(s) => s, None => return };
     let payload = json_str(doc, "payload").unwrap_or_default();
@@ -2891,6 +3140,21 @@ fn gw_handle(url: &str, key: &str, code: &str, cfg: &Config, doc: &str) {
     if target != code {
         println!("  ✗ 丢弃非本机命令（deviceCode={} 本机={}）", target, code);
         gw_update(url, key, &id, "{\"status\":\"error\",\"stderr\":\"命令不是发给本机的，已丢弃\"}");
+        return;
+    }
+    if kind == "config" {
+        if json_num(doc, "expiresAt").map(|t| (t as u128) < now_ms()).unwrap_or(false) {
+            gw_update(url, key, &id, "{\"status\":\"error\",\"stderr\":\"配置操作已过期，请重新读取后再试\"}");
+            return;
+        }
+        // Reuse exactly the authenticated local allowlist/masking/backup path.
+        // Never log configuration content or interpret it as a shell command.
+        match config_rpc(cfg, &payload) {
+            Ok(reply) => gw_update(url, key, &id, &format!(
+                "{{\"status\":\"done\",\"stdout\":\"{}\",\"exitCode\":0}}", esc(&reply))),
+            Err(e) => gw_update(url, key, &id, &format!(
+                "{{\"status\":\"error\",\"stderr\":\"{}\"}}", esc(&e))),
+        }
         return;
     }
     if payload.trim().is_empty() {
@@ -2921,8 +3185,7 @@ fn gw_handle(url: &str, key: &str, code: &str, cfg: &Config, doc: &str) {
             return;
         }
         let args = agent_args(&who, &payload);
-        klog(&format!("    [云端 agent] {} {:?}", who, args));
-        println!("  ▷ {} {}", who, payload);
+        klog("    [云端 agent] 开始请求");
         // 不先回写 running：省一次云 RTT；执行中状态由小程序本地记录承担
         match run_headless(&who, &args, 180000) {
             Ok(raw) => {
@@ -3186,7 +3449,7 @@ fn push_raw(raw: &std::sync::Arc<Mutex<String>>, text: &str) {
 
 fn push_chunk(buf: &std::sync::Arc<Mutex<Vec<(u64, String)>>>, seq: &std::sync::Arc<Mutex<u64>>, text: String) {
     if let (Ok(mut q), Ok(mut bb)) = (seq.lock(), buf.lock()) {
-        *q = now_ms() as u64;
+        *q = (now_ms() as u64).max(q.saturating_add(1));
         bb.push((*q, text));
         if bb.len() > 800 {
             bb.remove(0);
@@ -3559,27 +3822,52 @@ static ARESULT_PUSHED: Mutex<u64> = Mutex::new(0);
 /// 直接 `cmd /c claude` 会报 program not found。
 fn agent_bin(hint: &str) -> String {
     let home = std::env::var("USERPROFILE").unwrap_or_default();
+    let npm = format!("{}\\AppData\\Roaming\\npm", home);
+    let localbin = format!("{}\\.local\\bin", home);
+    let la = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| format!("{}\\AppData\\Local", home));
     let cands: Vec<String> = if hint.contains("hermes") {
-        vec![format!("{}\\AppData\\Local\\hermes\\bin\\hermes.exe", home)]
+        vec![format!("{}\\hermes\\bin\\hermes.exe", la)]
     } else if hint.contains("codex") {
-        vec![format!("{}\\AppData\\Roaming\\npm\\codex.cmd", home)]
+        vec![format!("{}\\codex.cmd", npm)]
     } else if hint.contains("dsh") || hint.contains("harness") || hint.contains("deepseek") {
-        vec![format!("{}\\AppData\\Roaming\\npm\\dsh.cmd", home)]
+        vec![format!("{}\\dsh.cmd", npm)]
+    } else if hint.contains("kimi") {
+        vec![format!("{}\\kimi.cmd", npm), format!("{}\\kimi.exe", localbin), format!("{}\\kimi.cmd", localbin)]
+    } else if hint.contains("qoder") {
+        vec![format!("{}\\qoder.cmd", npm), format!("{}\\qoderclicn.cmd", npm)]
+    } else if hint.contains("opencode") {
+        vec![format!("{}\\opencode.cmd", npm), format!("{}\\opencode.exe", localbin)]
+    } else if hint.contains("agy") || hint.contains("antigravity") {
+        vec![format!("{}\\agy\\bin\\agy.exe", la), format!("{}\\agy.exe", localbin)]
+    } else if hint.contains("zcode") {
+        vec![format!("{}\\zcode.cmd", npm), format!("{}\\zcode.cmd", localbin)]
+    } else if hint.contains("gemini") {
+        vec![format!("{}\\gemini.cmd", npm)]
+    } else if hint.contains("aider") {
+        vec![format!("{}\\aider.cmd", npm)]
+    } else if hint.contains("cursor") {
+        vec![format!("{}\\cursor-agent.cmd", npm), format!("{}\\cursor.cmd", npm)]
     } else {
-        vec![format!("{}\\AppData\\Roaming\\npm\\claude.cmd", home)]
+        vec![format!("{}\\claude.cmd", npm)]
     };
     for c in cands {
         if std::path::Path::new(&c).exists() {
             return c;
         }
     }
-    if hint.contains("hermes") {
-        String::from("hermes")
-    } else if hint.contains("codex") {
-        String::from("codex")
-    } else {
-        String::from("claude")
-    }
+    // 没找到绝对路径就回退到裸命令名（PATH 里能找到就能跑）
+    if hint.contains("hermes") { String::from("hermes") }
+    else if hint.contains("codex") { String::from("codex") }
+    else if hint.contains("dsh") || hint.contains("harness") || hint.contains("deepseek") { String::from("dsh") }
+    else if hint.contains("kimi") { String::from("kimi") }
+    else if hint.contains("qoder") { String::from("qoder") }
+    else if hint.contains("opencode") { String::from("opencode") }
+    else if hint.contains("agy") || hint.contains("antigravity") { String::from("agy") }
+    else if hint.contains("zcode") { String::from("zcode") }
+    else if hint.contains("gemini") { String::from("gemini") }
+    else if hint.contains("aider") { String::from("aider") }
+    else if hint.contains("cursor") { String::from("cursor-agent") }
+    else { String::from("claude") }
 }
 fn agent_run_start(text: &str, agent: &str) -> Result<(), String> {
     if ABUSY.lock().map(|g| g.is_some()).unwrap_or(false) {
@@ -3593,8 +3881,7 @@ fn agent_run_start(text: &str, agent: &str) -> Result<(), String> {
     }
 
     let prompt = text.to_string();
-    let resume = ASESS.lock().ok().and_then(|x| x.clone());
-    klog(&format!("    [agent-run] claude -p {} resume={:?}", prompt, resume));
+    klog("    [agent-run] 开始请求");
 
     // 参数分开传给 cmd.exe：由 Windows 负责给带空格的参数加引号。
     // 以前把整条命令拼成一个字符串塞进 /c，Rust 会再包一层引号，
@@ -3607,11 +3894,21 @@ fn agent_run_start(text: &str, agent: &str) -> Result<(), String> {
     // dsh 有 headless 单发模式：`dsh --profile headless <prompt>`，实测能出纯文本。
     // （之前我误判成「只有交互式」，把 dsh 硬拒了，列表里也就看不到它。）
     let is_dsh = low.contains("harness") || low == "dsh" || low.contains("deepseek");
+    // 新接入的 CLI 都出纯文本（不是 claude 那种逐行 JSON 事件），统一走「每行包成 text」这条路。
+    let is_plain = low.contains("kimi") || low.contains("qoder") || low.contains("opencode")
+        || low.contains("agy") || low.contains("antigravity") || low.contains("zcode")
+        || low.contains("gemini") || low.contains("aider") || low.contains("cursor");
     if low.contains("ollama") {
         return Err(String::from("这台没装 ollama"));
     }
     let bin = agent_bin(&low);
-    let mut args: Vec<String> = if is_dsh {
+    if is_codex {
+        let reply = codex_cli::run(text, 90000)?;
+        agent_ev_push(&format!("{{\"type\":\"text\",\"text\":\"{}\"}}", esc(&reply)));
+        agent_ev_push("{\"type\":\"result\",\"subtype\":\"success\"}");
+        return Ok(());
+    }
+    let args: Vec<String> = if is_dsh {
         vec![
             String::from("/c"),
             bin.clone(),
@@ -3630,14 +3927,11 @@ fn agent_run_start(text: &str, agent: &str) -> Result<(), String> {
             String::from("-z"),
             prompt,
         ]
-    } else if is_codex {
-        vec![
-            String::from("/c"),
-            bin.clone(),
-            String::from("exec"),
-            String::from("--skip-git-repo-check"),
-            prompt,
-        ]
+    } else if is_plain {
+        // 新接入的 CLI 出纯文本：直接复用 agent_args，和 headless 路径共用一份参数表
+        let mut v = vec![String::from("/c"), bin.clone()];
+        v.extend(agent_args(&bin, &prompt));
+        v
     } else {
         vec![
             String::from("/c"),
@@ -3651,53 +3945,6 @@ fn agent_run_start(text: &str, agent: &str) -> Result<(), String> {
     };
     // 不再用 --resume：同一 cwd 下 claude 有时找不到刚建的会话（No conversation found），
     // 多轮上下文改由小程序把最近几条消息拼进 prompt，行为更可预期。
-    let _ = resume;
-    // codex 必须在「自己的控制台」里初始化 app-server（它要建命名管道）。
-    // 从没有控制台的常驻进程直接拉，会报 failed to initialize in-process app-server client: 拒绝访问。
-    // 做法：写一个 .bat，用 start /min /wait 给它一个最小化的控制台，输出重定向到临时文件，跑完再读。
-    if is_codex {
-        // 别写 %TEMP%：我们的沙箱不让写那儿（os error 5），放 exe 自己旁边最稳
-        let base = std::env::current_exe().ok().and_then(|p| p.parent().map(|x| x.to_path_buf())).unwrap_or_else(std::env::temp_dir);
-        let bat = base.join("kc_codex_run.bat");
-        let outfile = base.join("kc_codex_out.txt");
-        let _ = std::fs::remove_file(&outfile);
-        let safe = text.replace('"', "'").replace('\n', " ").replace('\r', " ");
-        let script = format!(
-            "@echo off\r\ncodex exec --skip-git-repo-check \"{}\" > \"{}\" 2>&1\r\n",
-            safe,
-            outfile.display()
-        );
-        if let Err(e) = std::fs::write(&bat, script) {
-            return Err(format!("写临时脚本失败: {} | {}", bat.display(), e));
-        }
-        let mut c = Command::new("cmd.exe");
-        c.args([
-            "/c",
-            "start",
-            "/min",
-            "/wait",
-            "",
-            bat.to_str().unwrap_or("kc_codex_run.bat"),
-        ]);
-        c.stdin(Stdio::null());
-        let mut child = c.spawn().map_err(|e| format!("起 codex 失败: {}", e))?;
-        let _ = child.wait();
-        if let Ok(s) = std::fs::read_to_string(&outfile) {
-            for line in s.lines() {
-                let t = line.trim();
-                if t.is_empty() {
-                    continue;
-                }
-                agent_ev_push(&format!(
-                    "{{\"type\":\"text\",\"text\":\"{}\"}}",
-                    esc(t)
-                ));
-            }
-        }
-        agent_ev_push("{\"type\":\"result\",\"subtype\":\"success\"}");
-        klog("    [agent-run] codex 结束");
-        return Ok(());
-    }
 
     let mut c = Command::new("cmd.exe");
     if is_hermes {
@@ -3706,7 +3953,7 @@ fn agent_run_start(text: &str, agent: &str) -> Result<(), String> {
         }
     }
     c.args(&args).stdout(Stdio::piped()).stderr(Stdio::piped());
-    if is_codex || is_hermes || is_dsh {
+    if is_hermes || is_dsh || is_plain {
         // 这几个都会去读 stdin，不关掉就会一直等输入
         c.stdin(Stdio::null());
     } else {
@@ -3811,7 +4058,7 @@ fn agent_run_start(text: &str, agent: &str) -> Result<(), String> {
             if t.is_empty() {
                 continue;
             }
-            if is_codex || is_hermes || is_dsh {
+            if is_hermes || is_dsh || is_plain {
                 agent_ev_push(&format!("{{\"type\":\"text\",\"text\":\"{}\"}}", esc(t)));
             } else {
                 // claude 自己会吐一条 {"type":"result",…}，记下来，收尾线程就不重复发
@@ -4045,11 +4292,21 @@ fn node_near(cmd_path: &str) -> Option<String> {
 }
 /// 按智能体类型构造「单次提问 → 纯文本」的参数
 ///
-/// 各家的非交互入口都不一样，而且都有坑：
+/// 设计原则（2026-12-18 修订）：这里只放「入口 + prompt + 输出格式」，
+/// 不替用户决定权限模式。各家的 yolo/auto/accept-edits 一律不写死——
+/// 权限交给各家自己的配置文件，用户在手机端 agentcfg 页面改。
+/// 理由：① 对陌生代码库开最高权限有风险，该由用户选；② Kimi 的 -p 模式
+/// 明确禁止和 --yolo/--auto 同用，写死反而启动失败。
+/// 各家的非交互入口不一样：
 ///   DSH    : headless 是 profile 名，要写 --profile headless
-///   Claude : -p/--print + --output-format text，permission-mode 用 dontAsk 免得卡在确认
+///   Claude : -p/--print + --output-format text
 ///   Codex  : exec 要 --skip-git-repo-check（否则非 git 目录直接报错）
-///   Hermes : -z/--oneshot，只打印最终文本
+///   Kimi   : -p 单发（此模式固定自动放行，权限由 config.toml 的 deny 规则管）
+///   Qoder  : -p 单发（国内版命令 qoderclicn 同参）
+///   OpenCode: run 子命令
+///   agy    : -p 单发
+///   ZCode  : -p 是 --prompt 且必须带值
+///   Gemini : -p；Aider: --message；Cursor: print
 fn agent_args(exe: &str, text: &str) -> Vec<String> {
     let e = exe.to_lowercase();
     let name = Path::new(exe)
@@ -4059,6 +4316,23 @@ fn agent_args(exe: &str, text: &str) -> Vec<String> {
 
     if name.contains("dsh") || e.contains("deepseek") {
         vec!["--profile".into(), "headless".into(), text.to_string()]
+    } else if name.contains("kimi") {
+        vec!["-p".into(), text.to_string(), "--output-format".into(), "text".into()]
+    } else if name.contains("qoder") {
+        vec!["-p".into(), text.to_string(), "--output-format".into(), "text".into()]
+    } else if name.contains("opencode") {
+        vec!["run".into(), text.to_string()]
+    } else if name.contains("agy") || name.contains("antigravity") {
+        vec!["-p".into(), text.to_string()]
+    } else if name.contains("zcode") {
+        // ZCode 的 -p 是 --prompt 的简写且必须带值，用 --prompt= 形式防止以 - 开头的内容被当 flag
+        vec![format!("--prompt={}", text)]
+    } else if name.contains("gemini") {
+        vec!["-p".into(), text.to_string()]
+    } else if name.contains("aider") {
+        vec!["--message".into(), text.to_string()]
+    } else if name.contains("cursor") {
+        vec!["print".into(), text.to_string()]
     } else if name.contains("claude") {
         // 只有模型名显式给出时才传 --model，否则沿用用户自己的配置
         let mut v = vec![
@@ -4074,8 +4348,8 @@ fn agent_args(exe: &str, text: &str) -> Vec<String> {
             }
         }
         v
-    } else if name.contains("codex") {
-        vec!["exec".into(), "--skip-git-repo-check".into(), text.to_string()]
+    } else if codex_cli::matches(exe) {
+        vec![text.to_string()]
     } else if name.contains("hermes") {
         vec!["-z".into(), text.to_string()]
     } else if name.contains("ollama") {
@@ -4086,6 +4360,10 @@ fn agent_args(exe: &str, text: &str) -> Vec<String> {
 }
 /// 直接跑一个进程并拿到它的 stdout（非交互模式，用于 headless agent）
 fn run_headless(exe: &str, args: &[String], timeout_ms: u64) -> Result<String, String> {
+    if codex_cli::matches(exe) {
+        // Never retry a completed Codex task through cmd.exe.
+        return codex_cli::run(args.last().ok_or("缺少消息")?, timeout_ms);
+    }
     // 先按老办法：.cmd 直接解析出 bin.js 用 node 跑（快、无中间层）。
     // 失败就退回 cmd.exe /c 跑原始 shim —— 有些 shim 会设置环境变量，
     // 绕过去会导致程序行为异常（DSH 就是这样，写 profile 时报 EPERM）。
@@ -4332,10 +4610,56 @@ static CONFIRM_AT: Mutex<u64> = Mutex::new(0);
 /// 确认码有效期：10 分钟
 const CONFIRM_TTL_MS: u64 = 600_000;
 
-/// 取当前确认码（必要时换新的），返回 (码, 剩余秒数, 是否已绑定)
-/// 从云端响应里判断「这台电脑已经归属某个账号」
-fn resp_bound(r: &str) -> bool {
-    r.contains("\"bound\":true") && !r.contains("\"owner\":\"\"")
+// Read only top-level JSON booleans. Command payloads and nested objects
+// in a sync response are not authoritative binding metadata.
+fn top_bool(body: &str, key: &str) -> Option<bool> {
+    let body = body.trim();
+    if !body.starts_with('{') || !body.ends_with('}') { return None; }
+    let mut depth = 0usize;
+    let mut start = None;
+    let mut escaped = false;
+    for (i, c) in body.char_indices() {
+        if let Some(begin) = start {
+            if escaped { escaped = false; continue; }
+            if c == '\\' { escaped = true; continue; }
+            if c != '"' { continue; }
+            start = None;
+            if depth != 1 || &body[begin..i] != key { continue; }
+            let Some(rest) = body[i+1..].trim_start().strip_prefix(':') else { continue };
+            return match rest.split([',', '}']).next()?.trim() {
+                "true" => Some(true), "false" => Some(false), _ => None,
+            };
+        }
+        match c {
+            '"' => start = Some(i+1),
+            '{' | '[' => depth += 1,
+            '}' | ']' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn binding_answer(reply: &str) -> Option<bool> {
+    if top_bool(reply, "ok") != Some(true) { return None; }
+    top_bool(reply, "bound")
+}
+
+fn apply_binding(reply: &str) -> bool {
+    let Some(bound) = binding_answer(reply) else { return false };
+    let mut was = IS_BOUND.lock().unwrap_or_else(|e| e.into_inner());
+    if *was != bound {
+        *was = bound;
+        if bound {
+            println!("  ✓ 设备已绑定到你的账号");
+        } else {
+            *CONFIRM_AT.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+            println!("  设备已解绑");
+        }
+    }
+    drop(was);
+    *POLLED.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    true
 }
 
 /// sync 响应里有没有「要干的事」——有的话就没必要再干等，直接快跑几轮。
@@ -4378,8 +4702,6 @@ static IS_BOUND: Mutex<bool> = Mutex::new(false);
 /// 是否已经从云端拿到过一轮状态。没拿到之前不判断「未绑定」，
 /// 否则已绑定的设备一打开控制台会先闪一下绑定页。
 static POLLED: Mutex<bool> = Mutex::new(false);
-// 轮询计数器：每 10 轮主动问一次设备归属，让「手机解绑」能真正传到这里。
-static BOUND_TICK: Mutex<u32> = Mutex::new(0);
 
 fn agent_reset() {
     if let Ok(mut g) = AGENT.lock() {
@@ -4611,6 +4933,8 @@ mod pty {
         pub fn SetStdHandle(kind: u32, h: Handle) -> i32;
         fn CreatePipe(r: *mut Handle, w: *mut Handle, sa: *mut core::ffi::c_void, n: u32) -> i32;
         fn CloseHandle(h: Handle) -> i32;
+        fn ClosePseudoConsole(h: Handle);
+        fn DeleteProcThreadAttributeList(l: *mut core::ffi::c_void);
         fn CreatePseudoConsole(size: u32, input: Handle, output: Handle, flags: u32, out: *mut Handle) -> i32;
         fn InitializeProcThreadAttributeList(l: *mut core::ffi::c_void, c: u32, f: u32, size: *mut usize) -> i32;
         fn UpdateProcThreadAttribute(l: *mut core::ffi::c_void, f: u32, attr: usize, v: *mut core::ffi::c_void, sz: usize, p: *mut core::ffi::c_void, r: *mut usize) -> i32;
@@ -4626,11 +4950,31 @@ mod pty {
 
     pub struct ConPty {
         pub reader: std::fs::File,
-        pub writer: std::fs::File,
+        pub writer: PtyWriter,
         pub pid: u32,
+        pub running: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
 
     unsafe impl Send for ConPty {}
+
+    pub struct PtyWriter {
+        file: std::fs::File,
+        console: usize,
+    }
+    impl std::io::Write for PtyWriter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            std::io::Write::write(&mut self.file, bytes)
+        }
+        fn flush(&mut self) -> std::io::Result<()> { std::io::Write::flush(&mut self.file) }
+    }
+    impl Drop for PtyWriter {
+        fn drop(&mut self) {
+            let h = self.console;
+            // Reader thread keeps draining while Windows tears down the console.
+            // Never block the session-map lock on ClosePseudoConsole.
+            std::thread::spawn(move || unsafe { ClosePseudoConsole(h as Handle); });
+        }
+    }
 
     /// 和最小复现程序完全一致的实现（已验证可用）
     pub fn spawn(cmdline: &str, cols: i16, rows: i16) -> Result<ConPty, String> {
@@ -4646,6 +4990,7 @@ mod pty {
             let hr = CreatePseudoConsole(size, in_r, out_w, 0, &mut pc);
             klog(&format!("    [pty] CreatePseudoConsole hr={}", hr));
             if hr != 0 {
+                for h in [in_r, in_w, out_r, out_w] { CloseHandle(h); }
                 return Err("CreatePseudoConsole 失败".into());
             }
 
@@ -4694,9 +5039,15 @@ mod pty {
                 0x0008_0000,
                 ptr::null_mut(), ptr::null(), &mut si.si, &mut pi,
             );
+            DeleteProcThreadAttributeList(list);
             klog(&format!("    [pty] CreateProcessW={} pid={}", ok, pi.pid));
             if ok == 0 {
-                return Err(format!("CreateProcessW 失败: {:?}", std::io::Error::last_os_error()));
+                let error = std::io::Error::last_os_error();
+                if !close_pre { CloseHandle(in_r); CloseHandle(out_w); }
+                CloseHandle(in_w);
+                CloseHandle(out_r);
+                ClosePseudoConsole(pc);
+                return Err(format!("CreateProcessW 失败: {:?}", error));
             }
 
             // 诊断：伪终端句柄是否还有效（有效则 Resize 返回 0）
@@ -4705,14 +5056,18 @@ mod pty {
 
             // 诊断：盯住子进程，死了就把退出码写进日志。
             // 0xC0000142 = STATUS_DLL_INIT_FAILED，通常是子进程拿不到可用的控制台。
+            let running = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
             {
                 let hp = pi.hProcess as usize;
+                let alive = running.clone();
                 std::thread::spawn(move || {
                     let h = hp as Handle;
-                    let w = WaitForSingleObject(h, 30000);
+                    let w = WaitForSingleObject(h, u32::MAX);
                     let mut code: u32 = 0;
                     GetExitCodeProcess(h, &mut code);
+                    if w == 0 { alive.store(false, std::sync::atomic::Ordering::SeqCst); }
                     klog(&format!("    [pty] 子进程退出 wait={} code=0x{:08X}", w, code));
+                    CloseHandle(h);
                 });
             }
 
@@ -4722,11 +5077,13 @@ mod pty {
                 CloseHandle(in_r);
                 CloseHandle(out_w);
             }
+            CloseHandle(pi.hThread);
 
             Ok(ConPty {
                 reader: std::fs::File::from_raw_handle(out_r as _),
-                writer: std::fs::File::from_raw_handle(in_w as _),
+                writer: PtyWriter { file: std::fs::File::from_raw_handle(in_w as _), console: pc as usize },
                 pid: pi.pid,
+                running,
             })
         }
     }
@@ -5104,6 +5461,44 @@ fn vt_feed(key: &str, gen: u64, text: &str) -> Option<String> {
 #[cfg(test)]
 mod cfg_tests {
     use super::*;
+
+    #[test]
+    fn only_explicit_successful_binding_answers_change_ownership() {
+        assert_eq!(binding_answer(r#"{"ok": true, "bound": false}"#), Some(false));
+        assert_eq!(binding_answer(r#"{"ok":true,"commands":[{"bound":false}],"bound":true}"#), Some(true));
+        assert_eq!(binding_answer(r#"{"ok":false,"bound":false}"#), None);
+        assert_eq!(binding_answer(r#"{"ok":true,"nested":{"bound":true}}"#), None);
+        assert_eq!(binding_answer(r#"{"ok":true,"msg":"\"bound\":true"}"#), None);
+        assert_eq!(binding_answer("timeout"), None);
+    }
+
+    #[test]
+    fn pairing_first_run_and_restart_share_one_code() {
+        let (code, token) = pairing_values(String::new(), String::new(), None);
+        assert_eq!(code.len(), 6);
+        assert!(code.bytes().all(|b| b.is_ascii_digit()));
+        assert_eq!(code, token);
+        let again = pairing_values(String::new(), String::new(), Some(code.clone()));
+        assert_eq!(again, (code, token));
+    }
+
+    #[test]
+    fn pairing_respects_explicit_credentials() {
+        let (code, token) = pairing_values("123456".into(), "local-only".into(), Some("654321".into()));
+        assert_eq!(code, "123456");
+        assert_eq!(token, "local-only");
+    }
+
+    #[test]
+    fn terminal_frame_sequences_increase_within_same_millisecond() {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let seq = Arc::new(Mutex::new((now_ms() as u64) + 1000));
+        push_chunk(&buf, &seq, "first".to_string());
+        push_chunk(&buf, &seq, "second".to_string());
+        let frames = buf.lock().unwrap();
+        assert_eq!(frames.len(), 2);
+        assert!(frames[1].0 > frames[0].0);
+    }
 
     #[test]
     fn truncate_never_splits_a_char() {

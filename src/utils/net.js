@@ -10,12 +10,14 @@ var LAN_TTL = 3000; // 探测结果缓存 3 秒
 var LAN_TIMEOUT = 1200; // 单次探测超时
 
 var lanCache = { at: 0, ok: false };
+var lanGeneration = 0;
 var listeners = [];
 
 function getLanHost() { return wx.getStorageSync(KEYS.lanHost) || ''; }
 function setLanHost(h) {
+  lanGeneration++;
   wx.setStorageSync(KEYS.lanHost, h || '');
-  lanCache.at = 0; // 换地址后立刻重探
+  lanCache = { at: 0, ok: false };
 }
 function getLanToken() {
   var t = wx.getStorageSync(KEYS.lanToken) || '';
@@ -58,6 +60,7 @@ function emit() {
 
 // ---- 探测：本地 exe 的 /ping 是否需要 token 都能通 ----
 function probeLan() {
+  var generation = lanGeneration;
   var base = lanBase();
   if (!base) return Promise.resolve(false);
 
@@ -66,6 +69,7 @@ function probeLan() {
     function done(ok) {
       if (settled) return;
       settled = true;
+      if (generation !== lanGeneration) return resolve(false);
       var changed = ok !== lanCache.ok;
       lanCache = { at: Date.now(), ok: ok };
       if (changed) emit();
@@ -178,6 +182,7 @@ function probeOne(ip, port, token) {
 // devices: 云端返回的设备列表（含 lanIp / lanPort / deviceCode）
 // 返回 Promise<string>：配上的地址，没配上返回 ''
 function autoDiscover(devices) {
+  var generation = lanGeneration;
   var cands = [];
   for (var i = 0; i < (devices || []).length; i++) {
     var d = devices[i];
@@ -201,6 +206,7 @@ function autoDiscover(devices) {
     if (k >= cands.length) return Promise.resolve('');
     var c = cands[k++];
     return probeOne(c.ip, c.port, c.token).then(function (ok) {
+      if (generation !== lanGeneration) return '';
       if (!ok) return next();
       setLanHost(c.ip + ':' + c.port);
       setLanToken(c.token);

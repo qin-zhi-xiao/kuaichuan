@@ -122,7 +122,7 @@ function setNickname(nick) {
 
 // 恢复出厂：只清本地，不删云端账号
 var RESET_KEYS = [
-  'kc_user', 'kc_token', 'kc_device_code', 'kc_history', 'kc_setup_done',
+  'kc_user', 'kc_token', 'kc_cloud_token', 'kc_device_code', 'kc_history', 'kc_setup_done',
   'kc_shell', 'kc_lan_host', 'kc_lan_token', 'kc_last_mode', 'kc_mock', 'kc_chats'
 ];
 function resetToLoggedOut(opts) {

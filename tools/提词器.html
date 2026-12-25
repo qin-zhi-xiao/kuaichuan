@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>快传 · 拍摄提词器</title>
+<style>
+  :root{
+    --bg:#0f1116; --bg2:#171a21; --fg:#e9ecf2; --dim:#8b93a3;
+    --op:#ffb020; --opbg:#2a2113; --ok:#37d67a; --line:#262b35;
+  }
+  *{box-sizing:border-box; margin:0; padding:0;}
+  html,body{height:100%;}
+  body{
+    background:var(--bg); color:var(--fg);
+    font-family:"Microsoft YaHei","PingFang SC","Source Han Sans SC",sans-serif;
+    display:flex; flex-direction:column; height:100vh; overflow:hidden;
+    -webkit-font-smoothing:antialiased;
+  }
+  /* 顶栏 */
+  .bar{
+    display:flex; align-items:center; gap:12px;
+    padding:10px 14px; background:var(--bg2);
+    border-bottom:1px solid var(--line); flex:0 0 auto;
+  }
+  .idx{font-size:13px; color:var(--dim); letter-spacing:.5px; white-space:nowrap;}
+  .ttl{font-size:17px; font-weight:700; color:var(--fg); flex:1 1 auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
+  .tm{font-size:13px; color:var(--op); font-variant-numeric:tabular-nums; white-space:nowrap;}
+  .rec{font-size:13px; color:var(--ok); font-variant-numeric:tabular-nums; white-space:nowrap;}
+  /* 操作指引 */
+  .ops{
+    flex:0 0 auto; background:var(--opbg); border-left:4px solid var(--op);
+    padding:10px 14px; margin:0 0 2px 0;
+  }
+  .ops .lab{font-size:11px; color:var(--op); letter-spacing:2px; margin-bottom:5px;}
+  .ops div.o{font-size:19px; line-height:1.55; color:#ffe6b8;}
+  .ops div.o b{color:#fff;}
+  /* 正文 */
+  .scroll{flex:1 1 auto; overflow-y:auto; padding:14px 16px 40px; scroll-behavior:auto;}
+  .scroll::-webkit-scrollbar{width:8px;}
+  .scroll::-webkit-scrollbar-thumb{background:#2b303c; border-radius:4px;}
+  .scroll p{
+    font-size:var(--fs,34px); line-height:1.85; margin-bottom:.55em;
+    letter-spacing:.3px;
+  }
+  .scroll p.k{ color:#fff; }
+  .scroll p.warn{
+    font-size:calc(var(--fs,34px) * .68); color:#ff8080;
+    border-left:3px solid #ff6b6b; padding-left:12px; margin-top:.6em;
+  }
+  /* 进度 */
+  .prog{height:3px; background:#1d212a; flex:0 0 auto;}
+  .prog i{display:block; height:100%; background:var(--op); width:0; transition:width .2s;}
+  /* 底栏 */
+  .foot{
+    flex:0 0 auto; display:flex; gap:16px; flex-wrap:wrap;
+    padding:7px 14px; background:var(--bg2); border-top:1px solid var(--line);
+    font-size:11.5px; color:var(--dim);
+  }
+  .foot b{color:#c8cedb; font-weight:600;}
+  .foot .cur{color:var(--ok);}
+  body.hide-script .scroll{display:none;}
+  body.hide-script .ops{flex:1 1 auto; display:flex; flex-direction:column; justify-content:center;}
+  body.hide-script .ops div.o{font-size:clamp(22px,3.2vw,44px); line-height:1.6;}
+  .endnote{font-size:14px; color:var(--dim); text-align:center; padding:20px;}
+</style>
+</head>
+<body>
+
+<div class="bar">
+  <span class="idx" id="idx">1 / 8</span>
+  <span class="ttl" id="ttl">开场</span>
+  <span class="tm" id="tm">0:00–0:22</span>
+  <span class="rec" id="rec">00:00</span>
+</div>
+
+<div class="ops" id="ops"><div class="lab">下一步操作</div></div>
+
+<div class="prog"><i id="prg"></i></div>
+
+<div class="scroll" id="scroll"></div>
+
+<div class="foot">
+  <span><b>空格</b> 播放/暂停</span>
+  <span><b>← →</b> 切段</span>
+  <span><b>↑ ↓</b> 字号</span>
+  <span><b>H</b> 只看操作</span>
+  <span><b>R</b> 重置计时</span>
+  <span><b>F</b> 全屏</span>
+  <span class="cur">当前: 已暂停</span>
+</div>
+
+<script>
+const SEG = [
+  {
+    t:'0:00–0:22', name:'开场',
+    ops:['字卡全屏（项目名 + 一句话 + 三人）','<b>不要出现任何桌面</b>'],
+    body:[
+      '各位评委老师好，我们是《快传》团队，我是覃稚骁，成员还有霍焕靖、黄元麒，指导老师罗小琳。',
+      '我们做的事一句话说完：<b>用微信小程序，随时接管你电脑上的 AI 智能体和终端。</b>'
+    ]
+  },
+  {
+    t:'0:22–0:50', name:'为什么做',
+    ops:['字卡：问题清单','三条痛点，每条一句话，不念细节'],
+    body:[
+      '起因很具体。现在写代码越来越交给电脑上的 AI 工具 —— Claude Code、Codex，一跑就是几十分钟到几个小时。',
+      '人一离开电脑，就不知道它跑完没有，是不是卡在「要不要允许执行」那个确认上。',
+      '远程桌面能解决，但要装客户端、要订阅，而且它把<b>整个屏幕</b>传出去了。我们只想拿回一条命令的结果，不想把桌面交出去。'
+    ]
+  },
+  {
+    t:'0:50–1:15', name:'电脑端',
+    ops:['鼠标滑过控制台：配对码 → 运行模式 → 智能体列表','每处停 1 秒，慢一点','<b>不要展示具体路径</b>'],
+    body:[
+      '电脑端就是一个文件，<b>487 KB</b>，双击就跑。不用装 .NET、不用装 Node、不用装 Python，没有安装包，也不写注册表。',
+      '它做三件事：启动三秒内自动探测本机装了哪些智能体；用 Windows 的 ConPTY 起一个<b>真正的伪终端</b>，不是模拟；再起一个本地控制台 —— 就是屏幕上这个。',
+      '现在它识别到 5 个智能体，已绑定到我自己的账号。'
+    ]
+  },
+  {
+    t:'1:15–2:25', name:'主秀 · 云端终端',
+    ops:['手机：首页 → 点进终端页','<b>绝对不要点「本地检测」</b>','敲 <b>ls</b>，输出回来后停顿 2 秒看颜色','再敲 cd .. 和 pwd','单步不超 3 秒'],
+    body:[
+      '手机这边不用装任何东西，微信里打开就行，走的是 https 云端通道，<b>不需要同一个 WiFi</b>，也不需要任何特殊设置。',
+      '现在看到的是<b>电脑上那个终端本身</b>：光标在这儿，我敲一条 ls ——',
+      '输出立刻回来了，而且<b>带颜色</b> —— 目录是蓝的、可执行文件是绿的。这不是「发一条命令、等一坨文字」，是真的终端画面在实时同步：Tab 补全、上下翻历史，全都能用。',
+      '延迟大概一到两秒，因为它走的是轮询通道 —— 换来的是手机端零安装、任何网络都能用。'
+    ]
+  },
+  {
+    t:'2:25–2:55', name:'智能体',
+    ops:['智能体页 → 选一个','发一句<b>预先想好</b>的话，别临场编','等输出滚动起来再开口'],
+    body:[
+      '同一个入口，切到智能体，这里是电脑上已经装好的 5 个 AI 编程工具。我选一个，发一句话，电脑那边就真的在跑。',
+      '这里能看到它的实时输出 —— 人不在电脑前，也知道它卡在哪一步、要不要确认。'
+    ]
+  },
+  {
+    t:'2:55–3:15', name:'并行与回溯',
+    ops:['展示多窗口切换','历史记录页滑一下','局域网<b>只说不演</b>'],
+    body:[
+      '窗口可以开多个：一个终端在编译，一个智能体在改代码，手机上切换，互不干扰。',
+      '每条命令都有记录，回头能翻。',
+      '另外，同一个 WiFi 下还能走局域网直连，不经过云端、不吃流量 —— 那是给固定办公场景留的通道。'
+    ]
+  },
+  {
+    t:'3:15–3:40', name:'安全（照实说，别剪）',
+    ops:['电脑端输入 <b>rm -rf /</b>，拍下拦截提示','这秒<b>是全片最有说服力的</b>，别剪','这段念慢一点，一个字都不省'],
+    body:[
+      '三道闸：配对码加设备令牌双重验证，没绑定过的电脑除配对接口一律拒绝；危险命令在电脑端直接拦截；配置里的密钥只在本机解密，明文不出内存。',
+      '传输上我说准确一点：异地走云端时是 HTTPS，但中继能看见经过的报文，我们<b>不做持久化、不留历史</b>，容器一重启就清空。局域网内是明文 HTTP，靠的是「你信任这个网络」。<b>端到端加密和专用隧道我们还没做</b>，这是下一步第一件要补的事。',
+      '所以准确的说法不是「数据不出本机」，而是：你的代码、终端输出和对话内容不落在任何第三方存储里，云端只是转发通道，而且随时可以完全不用它。'
+    ],
+    warn:['全片可信度的核心 —— 不要为了顺口把「还没做」删掉。评委追问时这句就是满分点。']
+  },
+  {
+    t:'3:40–3:50', name:'收尾',
+    ops:['字卡收尾，黑底','<b>停 1.5 秒</b>再结束'],
+    body:[
+      '三条亮点：一，真终端，不是截图轮询；二，双通道，同 WiFi 走直连、异地走云端，云端只转发不落库；三，手机零安装，电脑端一个文件、零运行时依赖。',
+      '下一步，给两条通道都补上端到端加密和专用隧道，再让完全不懂命令行的人也能用。谢谢各位评委。'
+    ]
+  }
+];
+
+const $ = id => document.getElementById(id);
+let cur = 0, playing = false, speed = 26, fs = 29, recStart = 0, recMs = 0, raf = 0, last = 0;
+
+function render(){
+  const s = SEG[cur];
+  $('idx').textContent = (cur+1) + ' / ' + SEG.length;
+  $('ttl').textContent = s.name;
+  $('tm').textContent  = s.t;
+  $('prg').style.width = ((cur+1)/SEG.length*100) + '%';
+
+  const ops = $('ops');
+  ops.innerHTML = '<div class="lab">下一步操作</div>' +
+    s.ops.map(o => '<div class="o">· ' + o + '</div>').join('');
+
+  const sc = $('scroll');
+  sc.innerHTML = s.body.map(p => '<p>' + p + '</p>').join('') +
+    (s.warn ? s.warn.map(w => '<p class="warn">' + w + '</p>').join('') : '');
+  sc.scrollTop = 0;
+}
+
+function tick(ts){
+  if(!playing){ raf = 0; return; }
+  if(!last) last = ts;
+  const dt = (ts - last) / 1000; last = ts;
+  const sc = $('scroll');
+  const max = sc.scrollHeight - sc.clientHeight;
+  if(max > 4 && sc.scrollTop < max - 1){
+    sc.scrollTop = Math.min(max, sc.scrollTop + speed * dt);
+  }
+  raf = requestAnimationFrame(tick);
+}
+
+function setPlay(on){
+  playing = on;
+  if(on){
+    if(!recStart){ recStart = Date.now(); }
+    last = 0;
+    if(!raf) raf = requestAnimationFrame(tick);
+  } else {
+    if(raf){ cancelAnimationFrame(raf); raf = 0; }
+    recMs += 0;
+  }
+  const c = document.querySelector('.foot .cur');
+  if(c) c.textContent = on ? '当前: 播放中' : '当前: 已暂停';
+}
+
+setInterval(() => {
+  if(recStart){
+    const t = Math.floor((Date.now() - recStart)/1000);
+    const m = String(Math.floor(t/60)).padStart(2,'0');
+    const s = String(t%60).padStart(2,'0');
+    $('rec').textContent = m + ':' + s;
+  }
+}, 250);
+
+document.addEventListener('keydown', e => {
+  if(e.key === ' '){ e.preventDefault(); setPlay(!playing); return; }
+  if(e.key === 'ArrowRight'){ e.preventDefault(); if(cur < SEG.length-1){ cur++; render(); } return; }
+  if(e.key === 'ArrowLeft'){ e.preventDefault(); if(cur > 0){ cur--; render(); } return; }
+  if(e.key === 'ArrowUp'){ e.preventDefault(); fs = Math.min(64, fs+3); document.documentElement.style.setProperty('--fs', fs+'px'); return; }
+  if(e.key === 'ArrowDown'){ e.preventDefault(); fs = Math.max(20, fs-3); document.documentElement.style.setProperty('--fs', fs+'px'); return; }
+  if(e.key === 'h' || e.key === 'H'){ document.body.classList.toggle('hide-script'); return; }
+  if(e.key === 'r' || e.key === 'R'){ recStart = 0; recMs = 0; $('rec').textContent = '00:00'; return; }
+  if(e.key === 'f' || e.key === 'F'){
+    if(document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen();
+    return;
+  }
+});
+
+document.documentElement.style.setProperty('--fs', fs + 'px');
+render();
+</script>
+</body>
+</html>

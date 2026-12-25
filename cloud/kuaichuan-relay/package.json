@@ -1,6 +1,6 @@
 {
   "name": "kuaichuan-relay",
-  "version": "2.0.0",
+  "version": "1.6.0-rc.11",
   "private": true,
   "description": "快传云端中转：PC 端与小程序之间的 HTTP 中转（云托管容器）",
   "main": "index.js",
@@ -8,6 +8,14 @@
     "node": ">=18"
   },
   "scripts": {
-    "start": "node index.js"
+    "start": "node index.js",
+    "test": "node --test ../../tools/test-relay.cjs ../../tools/test-bindings.cjs"
+  },
+  "dependencies": {
+    "@cloudbase/node-sdk": "4.2.4",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.4"
   }
 }
