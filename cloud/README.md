@@ -94,12 +94,17 @@ tcb cloudrun deploy -e functional-smelt-d7ez3dy225874ca --service-name relay \
   011 / 012 都已 `deploy_failed`，启动日志：「绑定数据库初始化失败，已停止启动：绑定服务暂不可用」，
   即 `bindings.js` 的 `HostedBindings.call()` 里 `app.rdb().rpc('kc_binding_v1',...)` 返回 error 或空 data。
 - PG 侧一切正常：`kc_private.bindings` 表在、`check` 返回 `{"version":1}`、`service_role` 有 EXECUTE、0 行数据。
-  服务的 `InternalAccess=close`、EnvParams 只有 `KC_DEV_SECRET` / `KC_SESS_SECRET`，
-  嫌疑在**云托管容器拿不到 SDK 托管身份 / 内网访问**，或 SDK 调用角色不是 `service_role`
-  （函数 ACL 只放行 `service_role` 与 owner，anon / authenticated 被 REVOKE）。
-- 已加详细错误打印（`index.js` 的 init catch、`bindings.js` 的 RPC 失败日志），下一版启动日志会给出 SDK 具体错误。
-- 排查方向：开 `InternalAccess=open` / 注入云开发凭据，或改用 `KC_DATABASE_URL` 直连 PG（需 `VpcConf`）。
-  **不要**为绕过而把 `kc_binding_v1` 的 EXECUTE 放开给 anon / authenticated——那是刻意收紧的权限模型。
+  函数 ACL 只放行 `service_role` 与 owner，anon / authenticated 被 REVOKE，**不要**为绕过而放开它们。
+- 加详细错误打印后，`relay-013` / `relay-014` 给出精确根因：
+  `[kuaichuan-relay] 绑定服务 RPC 失败：Credentials are invalid ... INVALID_CREDENTIALS data=null`。
+  `@cloudbase/node-sdk@4.2.4` 只是 `@cloudbase/js-sdk` 的 node polyfill，SDK 只认
+  `TENCENTCLOUD_SECRETID/SECRETKEY/SESSIONTOKEN` 或 `CLOUDBASE_APIKEY`（后者直接作为
+  `Authorization: Bearer <apiKey>` 发给网关）；云托管容器不自动注入这些，与 `InternalAccess=close` 无关。
+  实测单开 `InternalAccess=open` 的 `relay-014` 仍是 `INVALID_CREDENTIALS`。
+- 解决方向：用 `tcb/CreateApiKey`（`KeyType=api_key`）建一把服务端 API Key，注入云托管
+  `EnvParams.CLOUDBASE_APIKEY`；或改用 `KC_DATABASE_URL` 直连 PG（需 `VpcConf`）。
+  API Key 是管理员级高敏感凭据，只在创建时返回一次明文，务必只写入云端环境变量，
+  **严禁**写进源码、日志、聊天或客户端；轮换后要同步更新 `EnvParams` 并重新部署。
 
 ## 网关鉴权
 
