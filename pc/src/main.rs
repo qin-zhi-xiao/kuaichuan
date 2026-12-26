@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 mod terminal_sessions;
 mod console_lifetime;
 mod codex_cli;
+mod agent_profiles;
 #[cfg(windows)]
 mod console_reopen;
 #[cfg(windows)]
@@ -1456,6 +1457,118 @@ fn handle_conn(mut stream: TcpStream, app: App) {
                         "{{\"ok\":true,\"id\":\"{}\",\"backup\":\"{}\"}}",
                         esc(&c.id),
                         esc(&bak.map(|p| p.to_string_lossy().to_string()).unwrap_or_default())
+                    );
+                    respond(&mut stream, 200, &body, "application/json");
+                }
+                Err(e) => {
+                    let body = format!("{{\"ok\":false,\"error\":\"写入失败: {}\"}}", esc(&e.to_string()));
+                    respond(&mut stream, 500, &body, "application/json");
+                }
+            }
+        }
+        // per-agent 专属设置页：字段清单由 agent_profiles.rs 定义，权限模式由用户自行选择
+        ("GET", "/agent_profiles") => {
+            respond(&mut stream, 200, &agent_profiles::profiles_json(), "application/json");
+        }
+        ("POST", "/profile_read") => {
+            let config_id = json_str(&body_str, "configId").unwrap_or_default();
+            let field = json_str(&body_str, "field").unwrap_or_default();
+            let hit = agent_profiles::profiles().into_iter()
+                .find(|p| p.config_id == config_id)
+                .and_then(|p| p.fields.iter().find(|f| f.key == field || f.path == field).map(|f| (p, f)));
+            let (p, f) = match hit {
+                Some(x) => x,
+                None => {
+                    respond(&mut stream, 403, "{\"ok\":false,\"error\":\"不在允许字段里\"}", "application/json");
+                    return;
+                }
+            };
+            let cfg = match config_allowlist().into_iter().find(|c| c.id == p.config_id) {
+                Some(c) => c,
+                None => {
+                    respond(&mut stream, 403, "{\"ok\":false,\"error\":\"不在允许列表里\"}", "application/json");
+                    return;
+                }
+            };
+            let exists = cfg.path.is_file();
+            let orig = if exists { std::fs::read_to_string(&cfg.path).unwrap_or_default() } else { String::new() };
+            let val = agent_profiles::field_get_file(&orig, f.path, &cfg.path.to_string_lossy()).unwrap_or_default();
+            let val = if looks_secret_key(f.key) { MASK.to_string() } else { val };
+            let body = format!(
+                "{{\"ok\":true,\"configId\":\"{}\",\"field\":\"{}\",\"value\":\"{}\",\"exists\":{}}}",
+                esc(&config_id), esc(&field), esc(&val), exists
+            );
+            respond(&mut stream, 200, &body, "application/json");
+        }
+        ("POST", "/profile_write") => {
+            let config_id = json_str(&body_str, "configId").unwrap_or_default();
+            let field = json_str(&body_str, "field").unwrap_or_default();
+            let value = json_str(&body_str, "value").unwrap_or_default();
+            let hit = agent_profiles::profiles().into_iter()
+                .find(|p| p.config_id == config_id)
+                .and_then(|p| p.fields.iter().find(|f| f.key == field || f.path == field).map(|f| (p, f)));
+            let (p, f) = match hit {
+                Some(x) => x,
+                None => {
+                    respond(&mut stream, 403, "{\"ok\":false,\"error\":\"不在允许字段里\"}", "application/json");
+                    return;
+                }
+            };
+            let cfg = match config_allowlist().into_iter().find(|c| c.id == p.config_id) {
+                Some(c) => c,
+                None => {
+                    respond(&mut stream, 403, "{\"ok\":false,\"error\":\"不在允许列表里\"}", "application/json");
+                    return;
+                }
+            };
+            if value.len() > 4096 {
+                respond(&mut stream, 400, "{\"ok\":false,\"error\":\"字段值过长\"}", "application/json");
+                return;
+            }
+            let orig = if cfg.path.is_file() {
+                match std::fs::read_to_string(&cfg.path) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let body = format!("{{\"ok\":false,\"error\":\"读取失败: {}\"}}", esc(&e.to_string()));
+                        respond(&mut stream, 500, &body, "application/json");
+                        return;
+                    }
+                }
+            } else { String::new() };
+            let next = match agent_profiles::field_set_file(&orig, f.path, &value, f.kind, &cfg.path.to_string_lossy()) {
+                Ok(s) => s,
+                Err(e) => {
+                    let body = format!("{{\"ok\":false,\"error\":\"无法写入该项: {}\"}}", esc(&e));
+                    respond(&mut stream, 400, &body, "application/json");
+                    return;
+                }
+            };
+            if next.contains(MASK) {
+                respond(&mut stream, 400, "{\"ok\":false,\"error\":\"不允许写入密钥占位符\"}", "application/json");
+                return;
+            }
+            let bak = if cfg.path.is_file() {
+                let b = cfg.path.with_extension(format!("bak-{}",
+                    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos()).unwrap_or(0)));
+                match std::fs::copy(&cfg.path, &b) {
+                    Ok(_) => Some(b),
+                    Err(_) => {
+                        respond(&mut stream, 500, "{\"ok\":false,\"error\":\"备份失败，原配置未修改\"}", "application/json");
+                        return;
+                    }
+                }
+            } else { None };
+            if let Some(dir) = cfg.path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            match std::fs::write(&cfg.path, next.as_bytes()) {
+                Ok(_) => {
+                    klog(&format!("    [profile] 写入 {} · {}", p.id, field));
+                    let body = format!(
+                        "{{\"ok\":true,\"configId\":\"{}\",\"field\":\"{}\",\"backup\":\"{}\"}}",
+                        esc(&config_id), esc(&field),
+                        esc(&bak.map(|x| x.to_string_lossy().to_string()).unwrap_or_default())
                     );
                     respond(&mut stream, 200, &body, "application/json");
                 }
@@ -3094,6 +3207,9 @@ fn config_rpc(cfg: &Config, payload: &str) -> Result<String, String> {
         "configs" => ("GET", "/configs"),
         "config_read" => ("POST", "/config_read"),
         "config_write" => ("POST", "/config_write"),
+        "agent_profiles" => ("GET", "/agent_profiles"),
+        "profile_read" => ("POST", "/profile_read"),
+        "profile_write" => ("POST", "/profile_write"),
         _ => return Err("不支持的配置操作".into()),
     };
     if payload.len() > 1_200_000 { return Err("配置请求过大".into()); }

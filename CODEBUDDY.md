@@ -31,11 +31,12 @@ pages/agent / agentcfg  ─┘        │
 | 路径 | 内容 |
 |---|---|
 | `src/` | 小程序源码：`pages/` **7 个页面**（index / login / shell / terminal / agent / account / agentcfg）；`utils/net.js` 接口层、`utils/relay.js` 中继调用、`utils/user.js` 用户态、`utils/tmpl.js` 模板 |
-| `pc/src/main.rs` | 电脑端全部逻辑（**3660 行**），Rust **纯标准库**（`pc/Cargo.toml` 的 `[dependencies]` 是空的，Win32/ConPTY 直接 FFI） |
+| `pc/src/main.rs` | 电脑端主逻辑，Rust **纯标准库**（`pc/Cargo.toml` 的 `[dependencies]` 是空的，Win32/ConPTY 直接 FFI）；`pc/src/` 下另有 `terminal_sessions.rs`、`agent_profiles.rs` 等子模块，均须在 `main.rs` 里 `mod` 接入 |
+| `pc/src/agent_profiles.rs` | 各家 CLI Agent 专属设置页的字段定义与行级精确读写（JSON/JSONC/TOML/YAML），单一事实来源 |
 | `cloud/kuaichuan-fn/` | 小程序侧云函数（登录、会话、设备、命令） |
 | `cloud/kuaichuan-relay/` | HTTP 网关中继云函数（重点） |
 | `cloud/README.md` | **云函数部署、环境变量、鉴权、接口一览** |
-| `dist/` | 本机运行用 exe（534,016 字节，v1.6.0-rc.11）、`启动快传.bat`（局域网模式）；`dist/candidate-1.6.0-rc.11/` 为候选打包产物（不入库） |
+| `dist/` | 本机运行用 exe（560,128 字节，v1.6.0-rc.11）、`启动快传.bat`（局域网模式）；`dist/candidate-1.6.0-rc.11/` 为候选打包产物（不入库） |
 | `releases/` | 分发 exe / zip / 启动脚本（只放行正式分发文件，密钥与日志一律忽略） |
 | `docs/` | 项目报告 / 需求方案 / 云开发打通记录 / 开发记录 |
 | `tools/` | CDP 自动化脚本（`push.js` 上传体验版、`rel-*.js` 发 release），大量截图 |
@@ -117,7 +118,12 @@ cd pc; cargo build --release        # 产物 pc/target/release/kuaichuan.exe
   相关两个 Rust 测试已去掉 `#[ignore]`，`cargo test --release` 24 项通过。
 - 中继同时支持直连 PG 与云托管 RPC（`cloud/kuaichuan-relay/bindings.js` + `bindings.sql`），
   部署细节见 `cloud/README.md`。
-- `tools/test-*.cjs` 为 Node 端验收脚本（`node --test tools/test-*.cjs`）。
+- `tools/test-*.cjs` 为 Node 端验收脚本（`node --test tools/test-*.cjs`），其中
+  `tools/test-profiles.cjs` 用隔离的临时 `USERPROFILE` 验收 per-agent 专属设置接口，不碰真实配置。
+- **per-agent 专属设置页**：`agent.wxml` 选择弹层与各会话顶栏的齿轮带 `?agent=<名称>` 进 `agentcfg`；
+  电脑端 `GET /agent_profiles` 返回字段清单，`POST /profile_read|/profile_write` 只改白名单字段，
+  由 `agent_profiles::field_set_file` 按格式精确定位/安全追加，写前备份，绝不注入权限标志（模式由用户自选）；
+  `configProtocol` 仍为 1，`config_rpc` 复用同一条配置通道。新增一家 = 注册表加 1 条 + `AGENTS` + `config_allowlist()`。
 - `tools/check-versions.cjs` 是版本闸门：以 `pc/Cargo.toml` 为单一事实来源，校验各 `package.json`、
   README/CODEBUDDY 描述、`releases/` 产物名与 md5、exe 内版本串、Rust 模块是否接入 `main.rs`、
   打包脚本默认 Label；`tools/package-candidate.ps1` 打包前会自动调用它（不一致即中止）。

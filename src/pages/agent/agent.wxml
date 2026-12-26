@@ -26,7 +26,10 @@
   <view class="topbar">
     <text class="topbar-menu" bindtap="openDrawer">☰</text>
     <view class="topbar-mid">
-      <text class="topbar-title">{{currentAgent || '选择一个智能体'}}</text>
+      <view class="row" style="align-items:center">
+        <text class="topbar-title">{{currentAgent || '选择一个智能体'}}</text>
+        <text class="topbar-cfg" wx:if="{{currentAgent}}" bindtap="goCurrentAgentConfig">⚙</text>
+      </view>
       <text class="topbar-sub">{{online ? deviceName : '未连接'}}{{modeLabel ? ' · ' + modeLabel : ''}}</text>
     </view>
     <view class="bell {{pushQuota > 0 ? 'bell-on' : ''}}" bindtap="tapBell">
@@ -89,6 +92,7 @@
           <view class="picker-name">{{item.name}}</view>
           <view class="picker-ver">{{item.version || '版本未知'}}{{item.headless === '1' ? ' · 直连' : ''}}</view>
         </view>
+        <text class="picker-cfg" data-name="{{item.name}}" catchtap="goAgentConfig">⚙</text>
       </view>
       <view class="picker-empty" wx:if="{{agents.length === 0}}">
         {{online ? '电脑上没扫到已知智能体' : '还没连上电脑'}}

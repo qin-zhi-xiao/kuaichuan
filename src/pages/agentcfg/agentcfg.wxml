@@ -2,37 +2,87 @@
   <view class="inner top">
   <view class="stack" style="max-width:700rpx">
 
-    <!-- 列表 -->
-    <block wx:if="{{!editing}}">
-      <view class="row">
-        <text class="title-lg" style="font-size:var(--sp-7)">智能体配置</text>
-        <text class="sub" style="font-size:var(--fs-xs)">生效方式取决于智能体</text>
-      </view>
+    <!-- 顶部：有 agent 参数时显示这一家的名字 + 返回全部 -->
+    <view class="row">
+      <text class="title-lg" style="font-size:var(--sp-7)">{{agentName || '智能体配置'}}</text>
+      <text class="btn-ghost" wx:if="{{agentName}}" style="padding:6rpx 20rpx" bindtap="showAll">全部</text>
+    </view>
+
+    <!-- 全部列表：按 Agent 分组 -->
+    <block wx:if="{{!editing && view === 'list'}}">
       <view class="sub" style="font-size:var(--fs-xs);margin-top:var(--sp-1)">
-        自动选择直连或云端中转。密钥类字段会打码，保存前备份原文件。
+        点进任意一家，调整它自己的模式与设置；密钥字段打码，保存前自动备份。
       </view>
 
       <view wx:if="{{loading}}" class="sub" style="text-align:center;margin-top:var(--sp-8)">读取中…</view>
-
-      <view wx:if="{{err}}" class="box" style="margin-top:var(--fs-sm)">
+      <view wx:if="{{err}}" class="box" style="margin-top:var(--sp-3)">
         <text class="sub" style="color:var(--c-danger);font-size:var(--fs-sm)">{{err}}</text>
       </view>
 
-      <view class="box box-press" wx:for="{{list}}" wx:key="id"
-            data-id="{{item.id}}" data-label="{{item.label}}" data-agent="{{item.agent}}"
-            bindtap="openItem" style="margin-top:var(--sp-3)">
+      <view class="box box-press" wx:for="{{groups}}" wx:key="agent"
+            data-agent="{{item.agent}}" bindtap="goAgent" style="margin-top:var(--sp-3)">
         <view class="row">
-          <text style="font-size:var(--fs-base)">{{item.label}}</text>
-          <text class="sub" style="font-size:var(--fs-xs)">{{item.exists ? (item.size + ' B') : '不存在'}}</text>
+          <text style="font-size:var(--fs-base)">{{item.agent}}</text>
+          <text class="sub" style="font-size:var(--fs-xs)">{{item.items.length}} 项 ›</text>
         </view>
-        <view class="sub" style="font-size:var(--fs-xs);margin-top:var(--sp-1)">{{item.agent}}</view>
-        <view class="sub mono" style="font-size:var(--fs-xs);margin-top:var(--sp-1);color:var(--c-text-4);word-break:break-all">{{item.path}}</view>
+        <view class="sub mono" style="font-size:var(--fs-xs);margin-top:var(--sp-1);color:var(--c-text-4);word-break:break-all">
+          {{item.items[0].path}}
+        </view>
       </view>
 
       <view class="btn-ghost" style="margin-top:var(--fs-sm)" bindtap="load">刷新</view>
     </block>
 
-    <!-- 编辑 -->
+    <!-- 某家专属设置表单 -->
+    <block wx:elif="{{!editing && view === 'profile'}}">
+      <view class="sub" style="font-size:var(--fs-xs);margin-top:var(--sp-2)">{{profile.summary}}</view>
+      <view class="box" wx:if="{{profileErr}}" style="margin-top:var(--sp-3)">
+        <text class="sub" style="color:var(--c-danger);font-size:var(--fs-sm)">{{profileErr}}</text>
+      </view>
+
+      <view class="box" wx:for="{{fields}}" wx:key="key" style="margin-top:var(--sp-3)">
+        <view class="row">
+          <text style="font-size:var(--fs-base)">{{item.label}}</text>
+          <text class="sub" wx:if="{{!item.exists}}" style="font-size:var(--fs-xs)">未设置</text>
+        </view>
+        <view class="sub" wx:if="{{item.hint}}" style="font-size:var(--fs-xs);margin-top:var(--sp-1)">{{item.hint}}</view>
+
+        <picker wx:if="{{item.kind === 'select'}}" mode="selector"
+                range="{{item.options}}" value="{{item.optionIndex}}"
+                data-i="{{index}}" bindchange="onFieldPicker">
+          <view class="cfg-picker">{{item.value || '请选择'}} ▾</view>
+        </picker>
+        <switch wx:elif="{{item.kind === 'bool'}}" checked="{{item.value === 'true'}}"
+                data-i="{{index}}" bindchange="onFieldSwitch" color="#000000"/>
+        <input wx:else class="cfg-input" value="{{item.value}}"
+               data-i="{{index}}" bindinput="onFieldInput" placeholder="未设置"/>
+      </view>
+
+      <view class="row" style="margin-top:var(--sp-4)">
+        <view class="btn-ghost" style="flex:1" bindtap="loadProfile">重新读取</view>
+        <view style="width:16rpx"></view>
+        <view class="btn-primary" style="flex:2" bindtap="saveProfile">{{saving ? '保存中…' : '保存设置'}}</view>
+      </view>
+      <view class="btn-ghost" style="margin-top:var(--sp-3)" bindtap="openRawConfig">高级：编辑原始配置文件</view>
+    </block>
+
+    <!-- 没有专属表单的 Agent：直接列它的原生配置 -->
+    <block wx:elif="{{!editing && view === 'raw'}}">
+      <view class="sub" style="font-size:var(--fs-xs);margin-top:var(--sp-2)">
+        这一家暂无专属表单，直接编辑它的原生配置文件：
+      </view>
+      <view class="box box-press" wx:for="{{rawItems}}" wx:key="id"
+            data-id="{{item.id}}" bindtap="openItem" style="margin-top:var(--sp-3)">
+        <view class="row">
+          <text style="font-size:var(--fs-base)">{{item.label}}</text>
+          <text class="sub" style="font-size:var(--fs-xs)">{{item.exists ? (item.size + ' B') : '不存在'}}</text>
+        </view>
+        <view class="sub mono" style="font-size:var(--fs-xs);margin-top:var(--sp-1);color:var(--c-text-4);word-break:break-all">{{item.path}}</view>
+      </view>
+      <view class="sub" wx:if="{{rawItems.length === 0}}" style="margin-top:var(--sp-4)">这台电脑上没有这家 Agent 的可编辑配置。</view>
+    </block>
+
+    <!-- 原始文件全文编辑 -->
     <block wx:else>
       <view class="row">
         <text class="btn-ghost" style="padding:6rpx 20rpx" bindtap="cancelEdit">返回</text>

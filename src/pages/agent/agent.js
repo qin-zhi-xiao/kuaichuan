@@ -293,6 +293,18 @@ Page({
     wx.navigateTo({ url: '/pages/agentcfg/agentcfg' });
   },
 
+  // 点某一家 Agent 右侧的齿轮，直达它的专属设置页
+  goAgentConfig: function (e) {
+    var name = e.currentTarget.dataset.name || '';
+    this.setData({ pickerOpen: false, drawerOpen: false });
+    wx.navigateTo({ url: '/pages/agentcfg/agentcfg' + (name ? '?agent=' + encodeURIComponent(name) : '') });
+  },
+
+  goCurrentAgentConfig: function () {
+    var name = this.data.currentAgent || '';
+    wx.navigateTo({ url: '/pages/agentcfg/agentcfg' + (name ? '?agent=' + encodeURIComponent(name) : '') });
+  },
+
   // ---- 跑完叫我 ----
   // 小程序订阅消息在教育体验版不可用（云端实测 -501001），
   // 所以这里是「预约一次提醒」，由云函数通过 webhook 推出来。

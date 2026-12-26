@@ -60,6 +60,7 @@ page { height: 100%; }
 .topbar-title { font-size: var(--fs-md); color: var(--c-text); }
 .topbar-sub { font-size: var(--fs-xs); color: var(--c-text-4); margin-top: 2rpx; }
 .topbar-pick { font-size: var(--fs-sm); color: var(--c-text-3); padding: 8rpx 4rpx; }
+.topbar-cfg { font-size: var(--fs-sm); color: var(--c-text-4); padding: 0 12rpx; }
 
 /* ---------- 消息 ---------- */
 .msgs { flex: 1; padding: 24rpx 24rpx 0; box-sizing: border-box; }
@@ -128,6 +129,8 @@ page { height: 100%; }
 .picker-text { flex: 1; }
 .picker-name { font-size: var(--fs-md); color: var(--c-text); }
 .picker-ver { font-size: var(--fs-sm); color: var(--c-text-4); margin-top: var(--sp-1); }
+.picker-cfg { font-size: var(--fs-lg); color: var(--c-text-4); padding: 12rpx 8rpx 12rpx 20rpx; }
+.picker-cfg:active { color: var(--c-text); }
 .picker-empty { padding: 40rpx; text-align: center; font-size: var(--fs-sm); color: var(--c-text-4); }
 
 /* 跑完叫我 */

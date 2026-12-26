@@ -11,3 +11,20 @@
   line-height: 1.6;
   font-family: "SF Mono", Consolas, Menlo, monospace;
 }
+.cfg-picker {
+  margin-top: var(--sp-2);
+  padding: 16rpx 20rpx;
+  background: var(--c-inset);
+  border-radius: var(--r-md);
+  font-size: var(--fs-sm);
+  color: var(--c-text);
+}
+.cfg-input {
+  margin-top: var(--sp-2);
+  padding: 14rpx 20rpx;
+  height: 72rpx;
+  background: var(--c-inset);
+  border-radius: var(--r-md);
+  font-size: var(--fs-sm);
+  color: var(--c-text);
+}

@@ -396,7 +396,7 @@ function termOperation(op, sid, extra) {
 function configRequest(action, data) {
   var net = require('./net.js');
   return net.pick().then(function (mode) {
-    if (mode === 'lan') return net.lanRequest('/' + action, action === 'configs' ? 'GET' : 'POST', data || {});
+    if (mode === 'lan') return net.lanRequest('/' + action, (action === 'configs' || action === 'agent_profiles') ? 'GET' : 'POST', data || {});
     if (!cloudToken()) throw new Error('请先在首页完成云端配对');
     var payload = { action: action };
     Object.keys(data || {}).forEach(function (k) { payload[k] = data[k]; });
