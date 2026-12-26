@@ -118,6 +118,9 @@ cd pc; cargo build --release        # 产物 pc/target/release/kuaichuan.exe
 - 中继同时支持直连 PG 与云托管 RPC（`cloud/kuaichuan-relay/bindings.js` + `bindings.sql`），
   部署细节见 `cloud/README.md`。
 - `tools/test-*.cjs` 为 Node 端验收脚本（`node --test tools/test-*.cjs`）。
+- `tools/check-versions.cjs` 是版本闸门：以 `pc/Cargo.toml` 为单一事实来源，校验各 `package.json`、
+  README/CODEBUDDY 描述、`releases/` 产物名与 md5、exe 内版本串、Rust 模块是否接入 `main.rs`、
+  打包脚本默认 Label；`tools/package-candidate.ps1` 打包前会自动调用它（不一致即中止）。
 
 ## 下一步（按优先级）
 

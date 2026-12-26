@@ -2,6 +2,11 @@ param([string]$Label = '1.6.0-rc.11')
 $ErrorActionPreference = 'Stop'
 if ($Label -notmatch '^[A-Za-z0-9.-]+$') { throw 'Invalid candidate label' }
 $projectRoot = Split-Path $PSScriptRoot -Parent
+# 打包前过版本/拓展性闸门：单一事实来源是 pc/Cargo.toml
+& node (Join-Path $PSScriptRoot 'check-versions.cjs')
+if ($LASTEXITCODE -ne 0) { throw 'Version gate failed; fix version drift before packaging' }
+$cargoVersion = [regex]::Match((Get-Content -LiteralPath (Join-Path $projectRoot 'pc\Cargo.toml') -Raw), '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+if ($Label -ne $cargoVersion) { Write-Warning "Label $Label differs from Cargo.toml $cargoVersion (allowed, but confirm)" }
 $outputRoot = Join-Path $projectRoot ('dist\candidate-' + $Label)
 if (Test-Path -LiteralPath $outputRoot) {
     throw "Candidate already exists; choose a new label: $outputRoot"
