@@ -31,7 +31,10 @@ function pairing(request) {
     getStorageSync:k=>saved[k], setStorageSync:(k,v)=>{saved[k]=v;},
     removeStorageSync:k=>{delete saved[k];}, request
   };
-  const mocks = {user:{}, link:{ invalidate() {} }};
+  const mocks = {user:{}, link:{
+    invalidate() {}, fresh: d => !!d && !!Number(d.lastSeen) && Date.now() - Number(d.lastSeen) < 75000,
+    rememberName() {}, savedName: () => '', localBound: () => false
+  }};
   for (const name of ['net','relay']) {
     const module = {exports:{}};
     vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../src/utils',name+'.js'),'utf8'), {
@@ -208,4 +211,54 @@ test('shell picker applies the choice only to the newly created session', async 
   assert.equal(calls[0][2].shell, 'cmd');
   assert.ok(calls[0][2].sid.startsWith('s'));
   assert.equal(tabs[0].id, calls[0][2].sid);
+});
+
+test('bound device whose heartbeat expired reports offline with its name', async () => {
+  const saved = { kc_cloud_token: 'session-1', kc_device_code: '111111', kc_setup_done: true, kc_bound_name: 'PC' };
+  const wx = { getStorageSync: k => saved[k], setStorageSync: (k, v) => { saved[k] = v; } };
+  const relay = {
+    cloudToken: () => saved.kc_cloud_token, getDeviceCode: () => saved.kc_device_code,
+    listDevices: () => Promise.resolve([{ deviceCode: '111111', name: 'PC', lastSeen: Date.now() - 120000 }])
+  };
+  const net = { getLanHost: () => '', probeLan: () => Promise.resolve(false), onChange() {} };
+  const mod = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/utils/link.js'), 'utf8'), {
+    module: mod, wx, Date, Number, String, Promise, setTimeout, clearTimeout,
+    require: p => (path.basename(p, '.js') === 'net' ? net : relay)
+  });
+  const link = mod.exports;
+  const st = await link.check(true);
+  assert.equal(st.online, false);
+  assert.equal(st.bound, true);
+  assert.equal(st.name, 'PC');
+  assert.match(st.reason, /离线/);
+});
+
+test('fresh heartbeat is still online, and unknown device without pairing is not bound', async () => {
+  const saved = { kc_cloud_token: 'session-1', kc_device_code: '111111', kc_setup_done: true };
+  const wx = { getStorageSync: k => saved[k], setStorageSync: (k, v) => { saved[k] = v; } };
+  let list = [{ deviceCode: '111111', name: 'PC', lastSeen: Date.now() }];
+  const relay = {
+    cloudToken: () => saved.kc_cloud_token, getDeviceCode: () => saved.kc_device_code,
+    listDevices: () => Promise.resolve(list)
+  };
+  const net = { getLanHost: () => '', probeLan: () => Promise.resolve(false), onChange() {} };
+  const mod = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/utils/link.js'), 'utf8'), {
+    module: mod, wx, Date, Number, String, Promise, setTimeout, clearTimeout,
+    require: p => (path.basename(p, '.js') === 'net' ? net : relay)
+  });
+  const link = mod.exports;
+  let st = await link.check(true);
+  assert.equal(st.online, true);
+  assert.equal(st.bound, true);
+
+  // 解绑后（标记与配对码都被清掉）列表里又没有这台：不能再冒充已绑定
+  delete saved.kc_setup_done;
+  saved.kc_device_code = '';
+  list = [];
+  relay.getDeviceCode = () => '';
+  st = await link.check(true);
+  assert.equal(st.online, false);
+  assert.equal(st.bound, false);
 });

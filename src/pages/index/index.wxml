@@ -103,9 +103,13 @@
           data-code="{{item.deviceCode}}" data-name="{{item.name}}" bindtap="chooseDevice"
           style="margin-top:var(--sp-5)">
       <view class="row">
-        <text class="mono" style="font-size:var(--fs-md)">{{item.name || '未命名电脑'}}</text>
-        <text class="sub mono">{{item.deviceCode}}</text>
+        <view class="dev-line">
+          <text class="dot {{item.online ? 'dot-on' : 'dot-off'}}"></text>
+          <text class="mono dev-line-name">{{item.name || '未命名电脑'}}</text>
+        </view>
+        <text class="sub" style="font-size:var(--fs-xs);flex-shrink:0">{{item.online ? '在线' : '离线'}}</text>
       </view>
+      <view class="sub mono dev-line-code">{{item.deviceCode}}</view>
     </view>
 
     <view class="btn-primary" style="margin-top:var(--sp-6)" bindtap="goAddDev">添加设备</view>

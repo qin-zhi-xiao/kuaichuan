@@ -35,6 +35,7 @@ Page({
     shell: 'gitbash',
     shells: buildShells(null),
     online: false,
+    bound: false,
     connectedName: '',
     hint: '',
     detected: false
@@ -84,7 +85,8 @@ Page({
     link.check(true).then(function (st) {
       self.setData({
         online: !!st.online,
-        connectedName: st.name || ''
+        bound: !!st.bound,
+        connectedName: st.name || (st.bound ? link.savedName() : '')
       });
     }).catch(function () {});
   },

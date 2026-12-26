@@ -144,6 +144,7 @@ Page({
     rows: [],        // 每行是一个色块数组：[{t:'文本', c:'rrggbb'}]
     cursor: '',
     conn: 'idle', // idle | connecting | live | down
+    offLabel: '未连接', // 断开时的文案：有绑定设备就显示「名字 · 离线」
     input: '',
     note: '',
     scrollTop: 0
@@ -181,7 +182,8 @@ Page({
       if (!self.alive || self.epoch !== epoch) return;
       if (!st.online) {
         self.cloudMode = false;
-        self.setData({ conn: 'down', note: st.reason || '连不上电脑' });
+        var off = st.bound ? ((st.name || '已绑定电脑') + ' · 离线') : '未连接';
+        self.setData({ conn: 'down', note: st.reason || '连不上电脑', offLabel: off });
         return;
       }
       if (st.mode === 'lan') {

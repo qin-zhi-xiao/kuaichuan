@@ -3,7 +3,7 @@
   <view class="stack">
     <view class="title-lg" style="text-align:center">选择终端环境</view>
     <view class="sub" style="text-align:center;margin-top:var(--sp-2)">
-      <text class="dot {{online ? 'dot-on' : 'dot-off'}}"></text>{{online ? connectedName : '未连接'}}
+      <text class="dot {{online ? 'dot-on' : 'dot-off'}}"></text>{{online ? (connectedName || '已连接') : (bound ? ((connectedName || '已绑定电脑') + ' · 离线') : '未连接')}}
       <text wx:if="{{detected}}" style="margin-left:var(--sp-2);color:var(--c-text-4)">· 已检测本机</text>
     </view>
 

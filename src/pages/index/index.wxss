@@ -44,6 +44,20 @@
   margin-left: auto;
 }
 
+/* 配置连接页：已绑定设备卡片（名字 + 在线/离线 + 配对码） */
+.dev-line { display: flex; align-items: center; min-width: 0; flex: 1; }
+.dev-line-name {
+  font-size: var(--fs-md);
+  color: var(--c-text);
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.dev-line-code {
+  margin-top: var(--sp-1);
+  padding-left: 28rpx;
+  font-size: var(--fs-xs);
+  color: var(--c-text-4);
+}
+
 /* ---- 展开后的链路选择 ---- */
 .route-panel { margin-top: var(--sp-3); }
 .route-item {

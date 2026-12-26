@@ -51,25 +51,76 @@ function findDevice(list, code) {
   return null;
 }
 
+// 绑定过的设备名字：离线时云端列表里可能拿不到，先从本地记一份，
+// 这样界面能显示「这台电脑 · 离线」而不是含糊的「未连接」。
+var NAME_KEY = 'kc_bound_name';
+
+function rememberName(name) {
+  if (!name) return;
+  try { wx.setStorageSync(NAME_KEY, String(name)); } catch (e) {}
+}
+
+function savedName() {
+  try { return wx.getStorageSync(NAME_KEY) || ''; } catch (e) { return ''; }
+}
+
+// 本地有没有「曾经配对成功过」的痕迹：配对成功标记 / 手填过局域网地址
+function localBound(code) {
+  try {
+    if (!code) return false;
+    if (String(code) !== String(relay.getDeviceCode() || '')) return false;
+    if (wx.getStorageSync('kc_setup_done') === true) return true;
+    return !!net.getLanHost();
+  } catch (e) { return false; }
+}
+
 // 云端这条路：必须同时有会话令牌 + 设备在列表里 + 心跳新鲜。
 // 光有令牌或光有记录都不算在线 —— 那正是「假装连着」的来源。
+// 已绑定但心跳过期/不在列表里：这不是「没连过」，返回 bound:true 让界面显示离线。
 // preList：调用方刚拉过的设备列表，复用它能省掉一次重复 HTTPS。
 function cloudCheck(code, preList) {
+  var c = code || relay.getDeviceCode();
   if (!relay.cloudToken()) {
-    return Promise.resolve({ online: false, mode: '', name: '', reason: '还没用配对码接入云端' });
+    if (localBound(c)) {
+      return Promise.resolve({
+        online: false, bound: true, mode: '', name: savedName(),
+        reason: '已绑定的电脑当前离线，确认 kuaichuan.exe 还在运行'
+      });
+    }
+    return Promise.resolve({ online: false, bound: false, mode: '', name: '', reason: '还没用配对码接入云端' });
   }
   var listP = Array.isArray(preList) ? Promise.resolve(preList) : relay.listDevices();
   return listP.then(function (list) {
-    var d = findDevice(list, code || relay.getDeviceCode());
+    var d = findDevice(list, c);
     if (d && fresh(d)) {
-      return { online: true, mode: 'cloud', name: d.name || d.deviceCode, device: d };
+      var nm = d.name || d.deviceCode;
+      rememberName(nm);
+      return { online: true, bound: true, mode: 'cloud', name: nm, device: d };
+    }
+    if (d) {
+      var n2 = d.name || d.deviceCode;
+      rememberName(n2);
+      return {
+        online: false, bound: true, mode: '', name: n2, deviceCode: d.deviceCode, device: d,
+        reason: '电脑离线：心跳已过期，确认 kuaichuan.exe 还在运行'
+      };
+    }
+    if (localBound(c)) {
+      return {
+        online: false, bound: true, mode: '', name: savedName(),
+        reason: '已绑定的电脑当前离线，确认 kuaichuan.exe 还在运行'
+      };
     }
     return {
-      online: false, mode: '', name: '',
-      reason: d ? '电脑心跳已过期，确认 kuaichuan.exe 还在运行' : '暂时查不到设备，请刷新绑定状态'
+      online: false, bound: false, mode: '', name: '',
+      reason: '暂时查不到设备，请刷新绑定状态'
     };
   }).catch(function (e) {
-    return { online: false, mode: '', name: '', reason: '云端连不上：' + ((e && e.message) || e) };
+    var b = localBound(c);
+    return {
+      online: false, bound: b, mode: '', name: b ? savedName() : '',
+      reason: '云端连不上：' + ((e && e.message) || e)
+    };
   });
 }
 
@@ -82,7 +133,7 @@ function check(force, preList) {
   var host = net.getLanHost();
   var p = host
     ? net.probeLan().then(function (ok) {
-        if (ok) return { online: true, mode: 'lan', name: host };
+        if (ok) return { online: true, bound: true, mode: 'lan', name: host };
         return cloudCheck(code, preList); // 局域网不通 → 回退云端，不再直接判死刑
       })
     : cloudCheck(code, preList);
@@ -109,5 +160,8 @@ module.exports = {
   preferred: preferred,
   invalidate: invalidate,
   findDevice: findDevice,
-  fresh: fresh
+  fresh: fresh,
+  rememberName: rememberName,
+  savedName: savedName,
+  localBound: localBound
 };

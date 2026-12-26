@@ -1,5 +1,6 @@
 var user = require('../../utils/user.js');
 var relay = require('../../utils/relay.js');
+var link = require('../../utils/link.js');
 
 var onlineCache = {};
 
@@ -42,7 +43,17 @@ Page({
     if (this._justReset) return;
     // 云端已经把设备整理好了（含 mine / agents / online），直接用
     relay.listDevices().then(function (list) {
-      self.setData({ devices: list || [] });
+      // 在线与否改由手机端按心跳时间自算（link.fresh，75s），不用云端的 online 字段
+      var out = [];
+      var all = list || [];
+      for (var i = 0; i < all.length; i++) {
+        var d = all[i] || {};
+        var c = {};
+        for (var k in d) c[k] = d[k];
+        c.online = link.fresh(d);
+        out.push(c);
+      }
+      self.setData({ devices: out });
     }).catch(function () {
       self.setData({ hint: '暂时无法刷新设备，请稍后重试' });
     });

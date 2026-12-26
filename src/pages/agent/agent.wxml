@@ -18,7 +18,7 @@
     </scroll-view>
     <view class="drawer-foot">
       <view class="drawer-cfg" bindtap="goConfig">⚙ 智能体配置</view>
-      <text class="drawer-dev">{{online ? deviceName : '未连接'}}</text>
+      <text class="drawer-dev">{{online ? deviceName : (bound ? (deviceName || '已绑定电脑') + ' · 离线' : '未连接')}}</text>
     </view>
   </view>
 
@@ -29,7 +29,7 @@
       <view class="row" style="align-items:center">
         <text class="topbar-title">{{currentAgent || '选择一个智能体'}}</text>
       </view>
-      <text class="topbar-sub">{{online ? deviceName : '未连接'}}{{modeLabel ? ' · ' + modeLabel : ''}}</text>
+      <text class="topbar-sub">{{online ? deviceName : (bound ? (deviceName || '已绑定电脑') + ' · 离线' : '未连接')}}{{modeLabel ? ' · ' + modeLabel : ''}}</text>
     </view>
     <view class="bell {{pushQuota > 0 ? 'bell-on' : ''}}" bindtap="tapBell">
       <text style="font-size:30rpx">{{pushQuota > 0 ? '🔔' : '🔕'}}</text>

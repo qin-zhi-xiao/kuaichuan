@@ -227,6 +227,7 @@ Page({
   data: {
     agents: [],
     online: false,
+    bound: false,
     deviceName: '',
     sessions: [],
     currentId: '',
@@ -596,6 +597,7 @@ Page({
           agents: u.list,
           skippedAgents: u.skipped,
           online: true,
+          bound: true,
           deviceName: net.getLanHost()
         });
         self.refreshMode();
@@ -607,16 +609,32 @@ Page({
         // 只认当前绑定的那台设备 —— 以前「列表里随便拿第一台」会把别人的
         // 智能体列出来，还把在线状态点亮，这是首页/终端状态打架的源头之一。
         var hit = link.findDevice(list, code);
+        if (hit) link.rememberName(hit.name || hit.deviceCode);
         self.setData({
           agents: usable(hit && hit.agents).list,
-          deviceName: hit ? (hit.name || hit.deviceCode) : ''
+          bound: !!hit,
+          deviceName: hit ? (hit.name || hit.deviceCode) : (link.localBound(code) ? link.savedName() : '')
         });
-        link.check(true).then(function (st) {
-          self.setData({ online: !!st.online });
+        link.check(true, list).then(function (st) {
+          self.setData({
+            online: !!st.online,
+            bound: !!st.bound || !!self.data.bound,
+            deviceName: st.name || self.data.deviceName
+          });
         }).catch(function () {});
         // 顺手自动发现局域网，通了就切直连，不用用户配
         net.autoDiscover(list).then(function () { self.refreshMode(); }).catch(function () {});
-      }).catch(function () {});
+      }).catch(function () {
+        // 云端拉不到列表（没网/没令牌）时仍要认出「有绑定但离线」，
+        // 否则界面只会含糊地显示「未连接」
+        link.check(true).then(function (st) {
+          self.setData({
+            online: !!st.online,
+            bound: !!st.bound,
+            deviceName: st.name || self.data.deviceName || (st.bound ? link.savedName() : '')
+          });
+        }).catch(function () {});
+      });
     }
 
     if (net.getLanHost()) useLan();

@@ -4,6 +4,21 @@ var link = require('../../utils/link.js');
 
 var SETUP_KEY = 'kc_setup_done';
 
+// 设备卡片上的在线/离线由手机端自己按心跳时间算（link.fresh，75 秒过期），
+// 不复用云端下发的 online 字段 —— 两套阈值会打架，且离线时云端列表里也可能没有这台。
+function withOnline(list) {
+  var out = [];
+  var all = list || [];
+  for (var i = 0; i < all.length; i++) {
+    var d = all[i] || {};
+    var c = {};
+    for (var k in d) c[k] = d[k];
+    c.online = link.fresh(d);
+    out.push(c);
+  }
+  return out;
+}
+
 Page({
   data: {
     stage: 'setup',
@@ -42,7 +57,7 @@ Page({
     // 局域网直连模式：不登录、不碰云，只用 net.js 直连电脑
     lanOnly: false,
     // 构建标记：手机上看到的这行字就是「现在跑的是哪一版」
-    build: '1.18.7'
+    build: '1.18.8'
   },
 
   onLoad: function (options) {
@@ -426,6 +441,8 @@ Page({
       if (!current()) return;
       var hit = null;
       for (var i = 0; i < list.length; i++) if (list[i].deviceCode === chosen) hit = list[i];
+      var deco = withOnline(list);
+      if (hit) link.rememberName(hit.name || hit.deviceCode);
 
       // A partial list is not proof of revocation. Only a signed session's
       // explicit revocation response may remove a saved pairing.
@@ -437,7 +454,7 @@ Page({
           self._restoreDevice = false;
           self.setData({
             stage: 'setup', online: false, connectedName: '', agentCount: 0,
-            chosenCode: '', code: '', confirmCode: '', devices: list, myDevices: list,
+            chosenCode: '', code: '', confirmCode: '', devices: deco, myDevices: deco,
             lanOk: false, lanAuto: false, lanHost: '', lanToken: '',
             hint: '原绑定已解除，请重新配对'
           });
@@ -449,7 +466,7 @@ Page({
         self._restoreDevice = false;
       }
       self.setData({
-        devices: list, myDevices: list,
+        devices: deco, myDevices: deco,
         connectedName: hit ? (hit.name || hit.deviceCode) : '',
         agentCount: (hit && hit.agents) ? hit.agents.length : 0,
         hint: (list.length || byLan) ? '' : '没发现电脑'
@@ -491,7 +508,8 @@ Page({
         wx.showToast({ title: '已自动接入电脑', icon: 'success' });
         return relay.listDevices().then(function (list) {
           self.setData({
-            devices: list,
+            devices: withOnline(list),
+            myDevices: withOnline(list),
             agentCount: ((list[0] || {}).agents || []).length
           });
           self.autoLan(list);

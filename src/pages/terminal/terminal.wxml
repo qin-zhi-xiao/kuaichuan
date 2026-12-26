@@ -3,7 +3,7 @@
 
   <view class="head">
     <view class="dot {{conn}}"></view>
-    <text class="st">{{conn === 'live' ? '已连接' : (conn === 'connecting' ? '连接中…' : '未连接')}}</text>
+    <text class="st">{{conn === 'live' ? '已连接' : (conn === 'connecting' ? '连接中…' : offLabel)}}</text>
     <text class="cur" wx:if="{{cursor}}">光标 {{cursor}}</text>
     <text class="note" wx:if="{{note}}">{{note}}</text>
     <view class="re" bindtap="reconnect">重连</view>
