@@ -2784,6 +2784,21 @@ fn device_enroll(url: &str, code: &str, secret: &str, confirm: &str) -> Result<S
     Err(r.trim().to_string())
 }
 
+/// 用「配对码 + 本机口令」换一张设备令牌并写回 .device-token。
+/// 启动时优先复用已有令牌；只有确实没有令牌、或旧令牌被云端拒绝时才调用它。
+fn enroll_token(dir: &Path, url: &str, code: &str) -> Result<String, String> {
+    let secret = device_secret(dir);
+    let (cc, _, _) = confirm_state();
+    let tok = device_enroll(url, code, &secret, &cc)?;
+    if tok.is_empty() {
+        return Err("云端没有返回设备令牌".into());
+    }
+    if let Err(e) = std::fs::write(dir.join(".device-token"), &tok) {
+        klog(&format!("    [gw] 设备令牌写盘失败，本次仅用内存副本: {}", e));
+    }
+    Ok(tok)
+}
+
 /// 刚醒时最多跑几轮快轮询：给「手机刚发命令、电脑刚好被叫醒」这种情况留一个
 /// 不用再等一次的窗口，之后立刻回到省电省额度的心跳节奏。
 static WAKE_BURST: AtomicU64 = AtomicU64::new(0);
@@ -2851,23 +2866,28 @@ fn run_gateway(mut cfg: Config) {
     }
 
     // 凭据优先级：
-    //   1) --apikey / .cloudbase-apikey（老的分发方式，仍然兼容，但要淘汰）
-    //   2) 本机口令换来的设备令牌（默认路线：exe 不带任何云端密钥）
+    //   1) 命令行 --apikey / .cloudbase-apikey（老路线，兼容用）
+    //   2) .device-token（上次登记换来的设备令牌，默认路线，直接复用）
+    //   3) 都没有才用配对码 + 本机口令去 device_auth 登记
+    // 之前漏了 2)：每次启动都重新登记，云托管冷启动或一次网络抖动就会让控制台
+    // 卡在「正在确认」等 2→4→8→16 秒退避，最短也要多付一次 RTT。
     let mut cred = if !cfg.api_key.is_empty() {
         cfg.api_key.clone()
     } else {
         read_trim(&dir.join(".cloudbase-apikey")).unwrap_or_default()
     };
     if cred.is_empty() {
-        let secret = device_secret(&dir);
+        if let Some(tok) = read_trim(&dir.join(".device-token")) {
+            if !tok.is_empty() {
+                cred = tok;
+            }
+        }
+    }
+    if cred.is_empty() {
         let mut delay = 2;
         loop {
-            let (cc, _, _) = confirm_state();
-            match device_enroll(&cfg.gw_url, &code, &secret, &cc) {
+            match enroll_token(&dir, &cfg.gw_url, &code) {
                 Ok(tok) => {
-                    if std::fs::write(dir.join(".device-token"), &tok).is_err() {
-                        eprintln!("  无法保存设备令牌，请检查程序目录的写入权限");
-                    }
                     cred = tok;
                     break;
                 }
@@ -2875,8 +2895,12 @@ fn run_gateway(mut cfg: Config) {
                     eprintln!("  设备身份不匹配，已停止登记。请核对本机配对文件，不要删除原口令。");
                     return;
                 }
-                Err(_) => {
-                    eprintln!("  云端登记暂未成功，{} 秒后重试。", delay);
+                Err(e) => {
+                    eprintln!(
+                        "  云端登记暂未成功（{}），{} 秒后重试。",
+                        truncate_bytes(e.trim(), 160),
+                        delay
+                    );
                     thread::sleep(Duration::from_secs(delay));
                     delay = (delay * 2).min(60);
                 }
@@ -2919,14 +2943,35 @@ fn run_gateway(mut cfg: Config) {
     }
 
     // 兼容登记响应未提供 bound 的旧中继。不要把“尚未查询”当成“已解绑”。
+    // 单独给 6 秒超时：云端抖动时最多等 6 秒就进主循环交给心跳/轮询自己重试，
+    // 而不是被 25 秒默认超时把控制台的「正在确认」卡住半分钟。
     if !*POLLED.lock().unwrap_or_else(|e| e.into_inner()) {
         let q = format!("{{\"action\":\"device_self_status\",\"deviceCode\":\"{}\"}}", gw_json_url(&code));
-        if let Ok(reply) = gw_call(&cfg.gw_url, &cred, &q) { apply_binding(&reply); }
+        match gw_call_timeout(&cfg.gw_url, &cred, &q, 6) {
+            Ok(reply) => {
+                if !apply_binding(&reply) {
+                    // 旧令牌失效（云端重置/换密钥）时凭本机口令自动续签，避免永远卡在连接中
+                    klog("    [gw] 归属查询未给出结论，用本机口令续签设备令牌");
+                    if let Ok(tok) = enroll_token(&dir, &cfg.gw_url, &code) {
+                        cred = tok;
+                        *OFFLINE_CTX.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some((cfg.gw_url.clone(), cred.clone(), code.clone()));
+                        if let Ok(r2) = gw_call_timeout(&cfg.gw_url, &cred, &q, 6) {
+                            apply_binding(&r2);
+                        }
+                    }
+                }
+            }
+            Err(e) => klog(&format!("    [gw] 归属查询失败（6s 内未通）: {}", e)),
+        }
     }
-    // 自检
-    match gw_call(&cfg.gw_url, &cred, "{\"action\":\"ping\"}") {
-        Ok(r) => println!("  网关自检 : {}", r.trim()),
-        Err(e) => println!("  网关自检失败: {}", e),
+    // 自检放后台线程：它只写进日志给人看，不该挡着首轮心跳和命令轮询
+    {
+        let (u, k) = (cfg.gw_url.clone(), cred.clone());
+        thread::spawn(move || match gw_call_timeout(&u, &k, "{\"action\":\"ping\"}", 5) {
+            Ok(r) => println!("  网关自检 : {}", r.trim()),
+            Err(e) => println!("  网关自检失败: {}", e),
+        });
     }
     println!();
     println!("  正在轮询云端…  (Ctrl+C 退出)");
@@ -2952,6 +2997,7 @@ fn run_gateway(mut cfg: Config) {
     let mut term_done = std::collections::HashMap::<String, String>::new();
     let mut last_hb: u128 = 0;
     let mut last_scan: u128 = 0;
+    let mut last_reenroll: u128 = 0;
     let start = Instant::now();
     let trace = std::env::var("KC_GW_TRACE").ok().map(|v| v == "1").unwrap_or(false);
     loop {
@@ -3005,6 +3051,21 @@ fn run_gateway(mut cfg: Config) {
         );
         match gw_call(&cfg.gw_url, &cred, &body) {
             Ok(resp) => {
+                // 设备令牌失效（云端重置过登记/换过密钥）时会一直回 unauthorized，
+                // 别原地死等：每 30 秒用本机口令自动续签一次再继续。
+                if top_bool(&resp, "ok") != Some(true) && now.saturating_sub(last_reenroll) >= 30_000 {
+                    last_reenroll = now;
+                    klog(&format!(
+                        "    [gw] sync 未成功（{}），尝试续签设备令牌",
+                        truncate_bytes(resp.trim(), 120)
+                    ));
+                    if let Ok(tok) = enroll_token(&dir, &cfg.gw_url, &code) {
+                        cred = tok;
+                        *OFFLINE_CTX.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some((cfg.gw_url.clone(), cred.clone(), code.clone()));
+                        continue;
+                    }
+                }
                 // 诊断用：每次 sync 打一行，方便数调用次数（默认安静，只有 KC_GW_TRACE=1 时才打）
                 if trace {
                     println!("  [sync] t={}ms hold={} burst={}", start.elapsed().as_millis(), hold, WAKE_BURST.load(Ordering::Relaxed));
