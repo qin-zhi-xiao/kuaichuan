@@ -17,8 +17,9 @@
 var net = require('./net.js');
 var relay = require('./relay.js');
 
-// 电脑端心跳：gw_fast 模式 12 秒，普通 60 秒。超过 2 分钟没心跳就算电脑不在。
-var STALE_MS = 2 * 60 * 1000;
+// 电脑端心跳：省额度模式 30 秒，gw_fast 模式 12 秒。超过 75 秒没心跳就算电脑不在。
+// （以前心跳 60 秒、过期 2 分钟，电脑退出后手机最多要等两分钟才掉线。）
+var STALE_MS = 75 * 1000;
 // 一次判定 4 秒内复用，避免进个页面连打两次 ping + 两次 devices
 var TTL = 4000;
 var cache = null;
@@ -34,8 +35,9 @@ function num(v) {
 function fresh(d) {
   if (!d) return false;
   var seen = num(d.lastSeen);
-  // 云端没带心跳字段时不制造新故障：沿用「列表命中即在线」的老行为
-  if (!seen) return true;
+  // 没有心跳时间 ≠ 在线：设备记录还在但没上报过心跳（或已主动下线清 0），
+  // 不能沿用老「列表命中即在线」的兜底，否则会永远显示已连接。
+  if (!seen) return false;
   return Date.now() - seen < STALE_MS;
 }
 
@@ -51,11 +53,13 @@ function findDevice(list, code) {
 
 // 云端这条路：必须同时有会话令牌 + 设备在列表里 + 心跳新鲜。
 // 光有令牌或光有记录都不算在线 —— 那正是「假装连着」的来源。
-function cloudCheck(code) {
+// preList：调用方刚拉过的设备列表，复用它能省掉一次重复 HTTPS。
+function cloudCheck(code, preList) {
   if (!relay.cloudToken()) {
     return Promise.resolve({ online: false, mode: '', name: '', reason: '还没用配对码接入云端' });
   }
-  return relay.listDevices().then(function (list) {
+  var listP = Array.isArray(preList) ? Promise.resolve(preList) : relay.listDevices();
+  return listP.then(function (list) {
     var d = findDevice(list, code || relay.getDeviceCode());
     if (d && fresh(d)) {
       return { online: true, mode: 'cloud', name: d.name || d.deviceCode, device: d };
@@ -71,16 +75,17 @@ function cloudCheck(code) {
 
 // 统一判定 → Promise<{ online, mode:'lan'|'cloud'|'', name, reason, device }>
 // force=true 时绕过缓存真探一次（进终端页、点重连时用）
-function check(force) {
+// preList：已经拉过的设备列表（loadDevices 里传进来，免掉二次 devices 请求）
+function check(force, preList) {
   if (!force && cache && Date.now() - cache.at < TTL) return Promise.resolve(cache.value);
   var code = relay.getDeviceCode();
   var host = net.getLanHost();
   var p = host
     ? net.probeLan().then(function (ok) {
         if (ok) return { online: true, mode: 'lan', name: host };
-        return cloudCheck(code); // 局域网不通 → 回退云端，不再直接判死刑
+        return cloudCheck(code, preList); // 局域网不通 → 回退云端，不再直接判死刑
       })
-    : cloudCheck(code);
+    : cloudCheck(code, preList);
   return p.then(function (st) {
     cache = { at: Date.now(), value: st };
     return st;

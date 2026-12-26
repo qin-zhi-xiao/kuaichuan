@@ -304,6 +304,15 @@ async function handle(req) {
     if (!req.isDevice && !req.isAdmin) return { ok: false, error: 'device required' };
     const code = req.deviceCode;
     if (!code) return { ok: false, error: 'missing deviceCode' };
+    const q = encodeURIComponent(JSON.stringify({ deviceCode: code }));
+    // 电脑端正常退出前的「下线心跳」：只把 lastSeen 清零，保留设备名 / agents /
+    // 绑定关系等资料。手机端下一次判定立刻看到心跳过期，不用再等整个 STALE 窗口。
+    if (req.offline === true || req.offline === '1') {
+      const f = await db('GET', '/collections/' + DEV + '/documents?query=' + q + '&limit=1');
+      const l = f.list || [];
+      if (l.length) await db('PATCH', '/collections/' + DEV + '/documents', { query: { _id: l[0]._id }, data: { $set: { lastSeen: 0 } } });
+      return { ok: true, deviceCode: code, offline: true };
+    }
     // lanIp / lanPort 必须一起存：小程序「同一 WiFi 自动切直连」靠它，
     // 以前这里没带，云端永远是空字符串，手机只会一直走中转。
     const payload = { deviceCode: code, name: req.name || '', lastSeen: Date.now(), agents: req.agents || [], confirmCode: req.confirmCode || '', sessionProtocol: Number(req.sessionProtocol) || 0, configProtocol: Number(req.configProtocol) || 0 };
@@ -315,7 +324,6 @@ async function handle(req) {
     }
     if (req.lanIp) payload.lanIp = String(req.lanIp);
     if (req.lanPort) payload.lanPort = Number(req.lanPort) || 8765;
-    const q = encodeURIComponent(JSON.stringify({ deviceCode: code }));
     const f = await db('GET', '/collections/' + DEV + '/documents?query=' + q + '&limit=1');
     const l = f.list || [];
     if (l.length) await db('PATCH', '/collections/' + DEV + '/documents', { query: { _id: l[0]._id }, data: { $set: payload } });

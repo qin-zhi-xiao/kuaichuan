@@ -42,7 +42,7 @@ Page({
     // 局域网直连模式：不登录、不碰云，只用 net.js 直连电脑
     lanOnly: false,
     // 构建标记：手机上看到的这行字就是「现在跑的是哪一版」
-    build: '1.16.8'
+    build: '1.18.6'
   },
 
   onLoad: function (options) {
@@ -182,7 +182,29 @@ Page({
 
   onUnload: function () {
     this._refreshId = (this._refreshId || 0) + 1;
+    this.stopOnlineWatch();
     net.stopLanWatch();
+  },
+
+  // 首页停着不动时也要自己复核在线状态：以前只在 onShow / 局域网变化时判一次，
+  // 电脑端退出了界面还抱着「已连接」不放。定时真查云端心跳（20 秒，过期窗口 75 秒）。
+  startOnlineWatch: function () {
+    var self = this;
+    if (this._onlineTimer) return;
+    this._onlineTimer = setInterval(function () {
+      if (self.data.stage === 'home' && !self.data.lanOnly) self.syncOnline(true);
+    }, 20000);
+  },
+
+  stopOnlineWatch: function () {
+    if (this._onlineTimer) {
+      clearInterval(this._onlineTimer);
+      this._onlineTimer = null;
+    }
+  },
+
+  onHide: function () {
+    this.stopOnlineWatch();
   },
 
   // 后台每 5 秒探一次局域网。展开卡片那一瞬间没连上、后来连上了也要能选；
@@ -230,14 +252,15 @@ Page({
     }
     // 从终端/Agent 页返回：链路可能断过，重新真判一次，别抱着旧状态
     if (this.data.stage === 'home') this.syncOnline();
+    this.startOnlineWatch();
   },
 
   // 统一的「在不在线」出口：四个页面共用 link.check，别再各判各的。
   // 只改 online / connectedName，不动 stage —— 配没配过电脑由设备列表决定。
-  syncOnline: function (force) {
+  syncOnline: function (force, devices) {
     var self = this;
     var code = relay.getDeviceCode();
-    link.check(!!force).then(function (st) {
+    link.check(!!force, devices).then(function (st) {
       if (code !== relay.getDeviceCode()) return;
       if (!self.data.online && !st.online) {
         // 两边都离线也要把假信号清掉（比如断网后回来）
@@ -432,8 +455,9 @@ Page({
         hint: (list.length || byLan) ? '' : '没发现电脑'
       });
       // 云端列表命中只说明「数据库有这条记录」，不代表电脑此刻在线。
-      // 在线状态统一走 link.check（真探 /ping + 心跳新鲜度）。
-      self.syncOnline(true);
+      // 在线状态统一走 link.check（真探 /ping + 心跳新鲜度）；把刚拉到的 list 传进去，
+      // 免得这一次刷新又串行多打一趟 devices。
+      self.syncOnline(true, list);
       // 顺手试一下能不能直连局域网，通了就自动配上，不用用户填地址
       if (hit && !self._configuring) self.autoLan([hit]);
       // 名下没有电脑时，看看云端有没有「等着认领」的：有就自动接上

@@ -78,6 +78,15 @@ for (const hosted of [false,true]) test((hosted ? 'managed RPC' : 'direct PG') +
   const b = await enroll();
   assert.equal((await call('device_self_status',{},'',b.token)).bound,true);
   assert.equal((await call('heartbeat',{confirmCode,lanIp:'192.0.2.1'},'',b.token)).ok,true);
+  // 正常心跳 → lastSeen 新鲜；退出前的下线心跳 → lastSeen 清零但绑定关系保留
+  assert.ok((await call('devices',{},user)).list[0].lastSeen > 0);
+  assert.equal((await call('heartbeat',{offline:true},'',b.token)).ok,true);
+  const offline = (await call('devices',{},user)).list[0];
+  assert.equal(offline.lastSeen,0);
+  assert.equal(offline.owner.startsWith('pair:'),true);
+  assert.equal((await call('device_self_status',{},'',b.token)).bound,true);
+  assert.equal((await call('heartbeat',{sessionProtocol:1},'',b.token)).ok,true);
+  assert.ok((await call('devices',{},user)).list[0].lastSeen > 0);
   const stored = (await db.query('SELECT * FROM kc_private.bindings')).rows[0];
   assert.deepEqual(Object.keys(stored).sort(),['code','owner','owner_name','revision','secret_hash']);
   assert.notEqual(stored.secret_hash,secret);

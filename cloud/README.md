@@ -113,6 +113,11 @@ tcb cloudrun deploy -e functional-smelt-d7ez3dy225874ca --service-name relay \
   当前 `EnvParams` 含 `KC_DEV_SECRET` / `KC_SESS_SECRET` / `CLOUDBASE_APIKEY`，
   `InternalAccess=open`；`KC_API_KEY` 尚未配置，裸管理员请求会 `401 KC_API_KEY 未配置`，
   设备令牌与小程序会话两条正常链路不受影响。
+- **2026-12-26 10:45 relay-016（退出即下线）**：`heartbeat` 新增 `offline:true` 分支——只把设备
+  `lastSeen` 清零（保留设备名 / agents / 绑定关系），供电脑端关窗退出前通知。配合手机端
+  `link.js` 过期窗口 75 秒（心跳 30 秒）与首页 20 秒定时复核；实测
+  `POST {"action":"heartbeat","offline":true,"deviceCode":"886613"}` → `{"ok":true,"offline":true}`。
+  部署时**省略 `--env-params`**（CLI 会保留现有 EnvParams，传 `{}` 才会清空）。
 
 ## 网关鉴权
 

@@ -54,7 +54,8 @@ const KC_WAKE_HOLD: u64 = 2000;
 /// 空闲时两次 sync 之间的额外间隔
 const KC_WAKE_GAP_MS: u64 = 5000;
 /// 空闲心跳间隔（上报在线状态、正在跑的智能体、绑定确认码）
-const KC_WAKE_HEARTBEAT_MS: u128 = 60_000;
+/// 配合手机端 link.js 的 75 秒过期窗口：30 秒一跳，退出后最多 75 秒掉线。
+const KC_WAKE_HEARTBEAT_MS: u128 = 30_000;
 /// 发现云端有活儿后，连续快轮询多少轮
 const KC_WAKE_BURST: u64 = 8;
 
@@ -2788,6 +2789,11 @@ fn device_enroll(url: &str, code: &str, secret: &str, confirm: &str) -> Result<S
 static WAKE_BURST: AtomicU64 = AtomicU64::new(0);
 
 fn gw_call(url: &str, key: &str, body: &str) -> Result<String, String> {
+    gw_call_timeout(url, key, body, 25)
+}
+
+/// 同 gw_call，但可指定 curl 的最长等待秒数（退出前发下线心跳时用 2 秒，不能拖住退出）。
+fn gw_call_timeout(url: &str, key: &str, body: &str, max_secs: u64) -> Result<String, String> {
     // 不碰 %TEMP%、也不靠管道抓 stdout：
     // 受限环境（沙箱 / 组策略 / 某些 EDR）下创建管道会被拒（os error 5），
     // %TEMP% 也可能不可写。改成请求体、响应体、stderr 全落 exe 同目录的文件。
@@ -2803,8 +2809,9 @@ fn gw_call(url: &str, key: &str, body: &str) -> Result<String, String> {
     let _ = std::fs::remove_file(&rsp);
     let ef = std::fs::File::create(&errf).map_err(|e| format!("建 stderr 文件失败: {}", e))?;
     let mut c = Command::new("curl.exe");
+    let secs = max_secs.to_string();
     c.args([
-        "-s", "--max-time", "25",
+        "-s", "--max-time", &secs,
         "-X", "POST", url,
         "-H", &format!("Authorization: Bearer {}", key),
         "-H", "X-Tcb-Webfn: true",
@@ -2880,6 +2887,9 @@ fn run_gateway(mut cfg: Config) {
     println!("==============================================");
     println!("  快传 · 电脑控制端（网关模式） v{}", VERSION);
     println!("==============================================");
+    // 退出时 console_lifetime::watch 会用它发下线心跳（手机端立刻看到离线）
+    *OFFLINE_CTX.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some((cfg.gw_url.clone(), cred.clone(), code.clone()));
     println!("  网关     : {}", cfg.gw_url);
     println!("  配对码与动态确认码请在本机控制台查看");
     println!("  危险命令 : {}", if cfg.unsafe_mode { "不拦截（--unsafe）" } else { "拦截" });
@@ -4821,6 +4831,23 @@ static IS_BOUND: Mutex<bool> = Mutex::new(false);
 /// 是否已经从云端拿到过一轮状态。没拿到之前不判断「未绑定」，
 /// 否则已绑定的设备一打开控制台会先闪一下绑定页。
 static POLLED: Mutex<bool> = Mutex::new(false);
+
+/// 正常退出前主动下线用的上下文：网关地址、凭据（设备令牌/管理员 key）、配对码。
+/// 由 run_gateway 拿到凭据后登记；console_lifetime::watch 在真正 exit 前调用 send_offline。
+static OFFLINE_CTX: Mutex<Option<(String, String, String)>> = Mutex::new(None);
+
+/// 退出前发一次「下线心跳」：云端只把本设备的 lastSeen 清零（保留设备资料与绑定），
+/// 手机端下一次判定（首页每 20 秒复核）立刻显示离线，不用等过期窗口。
+/// 最多等 2 秒，云端不通也不能拖住退出。
+fn send_offline() {
+    let ctx = OFFLINE_CTX.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some((url, key, code)) = ctx else { return };
+    let body = format!(
+        "{{\"action\":\"heartbeat\",\"offline\":true,\"deviceCode\":\"{}\"}}",
+        gw_json_url(&code)
+    );
+    let _ = gw_call_timeout(&url, &key, &body, 2);
+}
 
 fn agent_reset() {
     if let Ok(mut g) = AGENT.lock() {
