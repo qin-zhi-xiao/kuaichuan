@@ -45,9 +45,11 @@ const { spawn } = require('node:child_process');
     const list = await call('/agent_profiles');
     assert.equal(list.ok, true);
     const names = list.profiles.map(p => p.id);
-    for (const id of ['Claude Code', 'Codex CLI', 'Kimi Code', 'Qoder CLI', 'OpenCode', 'Antigravity', 'ZCode', 'Hermes']) {
+    for (const id of ['Claude Code', 'Codex CLI', 'Kimi Code', 'Qoder CLI', 'OpenCode', 'Antigravity', 'ZCode', 'Hermes',
+      'Gemini CLI', 'Aider', 'Cursor CLI']) {
       assert.ok(names.includes(id), 'missing profile: ' + id);
     }
+    assert.equal(names.length, 11);
     for (const p of list.profiles) {
       assert.ok(p.configId && p.summary && p.fields.length > 0);
       for (const f of p.fields) assert.ok(f.key && f.label && f.path && f.kind);
@@ -92,6 +94,43 @@ const { spawn } = require('node:child_process');
     // Hermes YAML
     assert.equal((await call('/profile_write', { configId: 'hermes-config', field: 'model.default', value: 'openai/gpt' })).ok, true);
     assert.equal((await call('/profile_read', { configId: 'hermes-config', field: 'model.default' })).value, 'openai/gpt');
+
+    // Gemini CLI JSON：空文件逐字段写入，须保持合法 JSON
+    for (const [field, value] of [['model.name', 'gemini-2.5-pro'], ['security.disableYoloMode', 'true'],
+      ['output.format', 'json'], ['ui.theme', 'GitHub'], ['general.vimMode', 'false']]) {
+      const r = await call('/profile_write', { configId: 'gemini-settings', field, value });
+      assert.equal(r.ok, true, 'write gemini ' + field + ': ' + (r.error || ''));
+    }
+    const gemini = JSON.parse(fs.readFileSync(path.join(home, '.gemini', 'settings.json'), 'utf8'));
+    assert.equal(gemini.model.name, 'gemini-2.5-pro');
+    assert.equal(gemini.security.disableYoloMode, true);
+    assert.equal(gemini.output.format, 'json');
+    assert.equal(gemini.ui.theme, 'GitHub');
+    assert.equal((await call('/profile_read', { configId: 'gemini-settings', field: 'model.name' })).value, 'gemini-2.5-pro');
+
+    // Aider YAML：带连字符的顶层键
+    for (const [field, value] of [['model', 'gpt-test'], ['weak-model', 'gpt-mini'], ['auto-commits', 'false'], ['yes-always', 'true']]) {
+      const r = await call('/profile_write', { configId: 'aider-conf', field, value });
+      assert.equal(r.ok, true, 'write aider ' + field + ': ' + (r.error || ''));
+    }
+    const aider = fs.readFileSync(path.join(home, '.aider.conf.yml'), 'utf8');
+    assert.match(aider, /^model: "?gpt-test"?$/m);
+    assert.match(aider, /^weak-model: "?gpt-mini"?$/m);
+    assert.match(aider, /^auto-commits: false$/m);
+    assert.match(aider, /^yes-always: true$/m);
+    assert.equal((await call('/profile_read', { configId: 'aider-conf', field: 'model' })).value, 'gpt-test');
+
+    // Cursor CLI JSON：审批模式与嵌套沙箱/编辑器键
+    for (const [field, value] of [['approvalMode', 'allowlist'], ['sandbox.mode', 'enabled'], ['editor.vimMode', 'true'], ['maxMode', 'false']]) {
+      const r = await call('/profile_write', { configId: 'cursor-cli-config', field, value });
+      assert.equal(r.ok, true, 'write cursor ' + field + ': ' + (r.error || ''));
+    }
+    const cursor = JSON.parse(fs.readFileSync(path.join(home, '.cursor', 'cli-config.json'), 'utf8'));
+    assert.equal(cursor.approvalMode, 'allowlist');
+    assert.equal(cursor.sandbox.mode, 'enabled');
+    assert.equal(cursor.editor.vimMode, true);
+    assert.equal(cursor.maxMode, false);
+    assert.equal((await call('/profile_read', { configId: 'cursor-cli-config', field: 'approvalMode' })).value, 'allowlist');
 
     // 备份文件应已生成
     assert.ok(fs.readdirSync(path.join(home, '.claude')).some(f => f.startsWith('settings.bak-')));

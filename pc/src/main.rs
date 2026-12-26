@@ -2085,6 +2085,9 @@ fn config_allowlist() -> Vec<CfgItem> {
         CfgItem { id: "opencode-configc", agent: "OpenCode", label: "配置(jsonc)", path: h.join(".config").join("opencode").join("opencode.jsonc") },
         CfgItem { id: "agy-settings", agent: "Antigravity", label: "配置(权限)", path: h.join(".gemini").join("antigravity-cli").join("settings.json") },
         CfgItem { id: "zcode-config", agent: "ZCode", label: "配置(权限/模式)", path: h.join(".zcode").join("cli").join("config.json") },
+        CfgItem { id: "gemini-settings", agent: "Gemini CLI", label: "用户设置", path: h.join(".gemini").join("settings.json") },
+        CfgItem { id: "aider-conf", agent: "Aider", label: "YAML 配置", path: h.join(".aider.conf.yml") },
+        CfgItem { id: "cursor-cli-config", agent: "Cursor CLI", label: "CLI 配置", path: h.join(".cursor").join("cli-config.json") },
         CfgItem { id: "agents-md", agent: "全局", label: "AGENTS.md 指令", path: h.join("AGENTS.md") },
     ]
 }

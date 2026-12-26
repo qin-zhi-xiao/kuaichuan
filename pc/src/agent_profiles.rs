@@ -126,6 +126,61 @@ pub fn profiles() -> Vec<AgentProfile> {
                     options: &[], hint: "" },
             ],
         },
+        AgentProfile {
+            id: "Gemini CLI",
+            config_id: "gemini-settings",
+            summary: "设置写在 ~/.gemini/settings.json；权限模式由 Gemini CLI 自身决定，快传不注入 --yolo 等标志。",
+            fields: &[
+                ProfileField { key: "name", label: "默认模型", kind: "text", path: "model.name",
+                    options: &[], hint: "例如 gemini-2.5-pro；CLI 的 --model 可临时覆盖" },
+                ProfileField { key: "disableYoloMode", label: "禁用 YOLO 模式", kind: "bool",
+                    path: "security.disableYoloMode", options: &[],
+                    hint: "开启后即使通过 --yolo 也不放行，由 Gemini CLI 执行" },
+                ProfileField { key: "format", label: "输出格式", kind: "select", path: "output.format",
+                    options: &["text", "json"], hint: "" },
+                ProfileField { key: "theme", label: "主题", kind: "text", path: "ui.theme",
+                    options: &[], hint: "Gemini CLI 主题名，留空沿用默认" },
+                ProfileField { key: "vimMode", label: "Vim 键位", kind: "bool", path: "general.vimMode",
+                    options: &[], hint: "" },
+            ],
+        },
+        AgentProfile {
+            id: "Aider",
+            config_id: "aider-conf",
+            summary: "配置在 ~/.aider.conf.yml；所有开关都是 Aider 原生选项，快传不替你自动放行。",
+            fields: &[
+                ProfileField { key: "model", label: "主模型", kind: "text", path: "model",
+                    options: &[], hint: "例如 gpt-5 / claude-sonnet-4" },
+                ProfileField { key: "weak-model", label: "辅助模型", kind: "text", path: "weak-model",
+                    options: &[], hint: "用于提交信息与聊天历史摘要" },
+                ProfileField { key: "edit-format", label: "编辑格式", kind: "text", path: "edit-format",
+                    options: &[], hint: "如 whole / diff / architect；留空按模型默认" },
+                ProfileField { key: "auto-commits", label: "自动提交", kind: "bool", path: "auto-commits",
+                    options: &[], hint: "Aider 原生 Git 自动提交开关" },
+                ProfileField { key: "yes-always", label: "总是自动确认", kind: "bool", path: "yes-always",
+                    options: &[], hint: "对应原生 --yes-always；请自行决定是否开启" },
+            ],
+        },
+        AgentProfile {
+            id: "Cursor CLI",
+            config_id: "cursor-cli-config",
+            summary: "配置在 ~/.cursor/cli-config.json；模型由 CLI 的 /model 管理，此处只改原生设置。",
+            fields: &[
+                ProfileField { key: "approvalMode", label: "审批模式", kind: "select", path: "approvalMode",
+                    options: &["allowlist", "auto-review", "unrestricted"],
+                    hint: "Cursor 原生审批档位；unrestricted 放开全部工具调用" },
+                ProfileField { key: "mode", label: "沙箱模式", kind: "select", path: "sandbox.mode",
+                    options: &["disabled", "enabled"], hint: "" },
+                ProfileField { key: "vimMode", label: "Vim 键位", kind: "bool", path: "editor.vimMode",
+                    options: &[], hint: "" },
+                ProfileField { key: "maxMode", label: "最大模式", kind: "bool", path: "maxMode",
+                    options: &[], hint: "更高 responses 质量，消耗更多额度" },
+                ProfileField { key: "notifications", label: "完成提醒", kind: "bool", path: "notifications",
+                    options: &[], hint: "结束后发送终端通知" },
+                ProfileField { key: "hints", label: "CLI 提示", kind: "bool", path: "hints",
+                    options: &[], hint: "" },
+            ],
+        },
     ]
 }
 
@@ -471,7 +526,7 @@ mod tests {
     #[test]
     fn profiles_have_unique_ids_and_valid_paths() {
         let ps = profiles();
-        assert!(ps.len() >= 8);
+        assert!(ps.len() >= 11);
         let mut seen = std::collections::HashSet::new();
         for p in ps {
             assert!(seen.insert(p.id), "重复的 agent id");
