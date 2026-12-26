@@ -332,15 +332,37 @@ Page({
     this.loadCtrl();
   },
 
-  onHide: function () { this.stopBusyTimer(); this._clearTimer(); },
-  onUnload: function () { this.stopBusyTimer(); this._clearTimer(); },
+  onHide: function () { this.stopBusyTimer(); this._clearTimer(); this.stopOnlineWatch(); },
+  onUnload: function () { this.stopBusyTimer(); this._clearTimer(); this.stopOnlineWatch(); },
 
   onShow: function () {
     this.loadAgents();
     this.refreshMode();
     this.refreshPush();
     this.loadCtrl();
+    this.startOnlineWatch();
     // 切走再回来：接着读屏幕（智能体在电脑那边没停）
+  },
+
+  // 页面开着时每 10 秒复核一次在线状态：电脑退出后顶栏自动翻「离线」，
+  // 不用退出重进或点刷新。
+  startOnlineWatch: function () {
+    var self = this;
+    if (this._onlineTimer) return;
+    this._onlineTimer = setInterval(function () { self.pollOnline(); }, 10000);
+  },
+  stopOnlineWatch: function () {
+    if (this._onlineTimer) { clearInterval(this._onlineTimer); this._onlineTimer = null; }
+  },
+  pollOnline: function () {
+    var self = this;
+    link.check(true).then(function (st) {
+      if (!self._onlineTimer) return;
+      var patch = { online: !!st.online, bound: !!st.bound || !!self.data.bound };
+      if (st.name) patch.deviceName = st.name;
+      else if (st.bound && !self.data.deviceName) patch.deviceName = link.savedName() || '';
+      self.setData(patch);
+    }).catch(function () {});
   },
 
   goConfig: function () {
@@ -711,6 +733,12 @@ Page({
   closePicker: function () { this.setData({ pickerOpen: false }); },
 
   pickAgent: function (e) {
+    if (!this.data.online) {
+      this.setData({ pickerOpen: false });
+      wx.showToast({ title: this.data.bound ? '电脑离线，先启动 kuaichuan.exe' : '还没连上电脑', icon: 'none', duration: 2000 });
+      this.pollOnline();
+      return;
+    }
     var name = e.currentTarget.dataset.name;
     var exe = e.currentTarget.dataset.exe;
     var hl = e.currentTarget.dataset.headless || '0';
@@ -913,6 +941,12 @@ Page({
     var self = this;
     var text = (this.data.draft || '').trim();
     if (!text) return;
+    // 离线不发送：顶栏已经显示「离线」，这里明说并触发一次复核
+    if (!this.data.online) {
+      wx.showToast({ title: this.data.bound ? '电脑离线，先启动 kuaichuan.exe' : '还没连上电脑', icon: 'none', duration: 2000 });
+      this.pollOnline();
+      return;
+    }
     if (!this.data.currentAgent) {
       this.setData({ pickerOpen: true });
       return;

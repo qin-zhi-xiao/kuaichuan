@@ -57,7 +57,7 @@ Page({
     // 局域网直连模式：不登录、不碰云，只用 net.js 直连电脑
     lanOnly: false,
     // 构建标记：手机上看到的这行字就是「现在跑的是哪一版」
-    build: '1.18.9'
+    build: '1.18.10'
   },
 
   onLoad: function (options) {
@@ -210,14 +210,53 @@ Page({
     net.stopLanWatch();
   },
 
-  // 首页停着不动时也要自己复核在线状态：以前只在 onShow / 局域网变化时判一次，
-  // 电脑端退出了界面还抱着「已连接」不放。定时真查云端心跳（20 秒，过期窗口 75 秒）。
+  // 首页停着不动时自己复核在线/离线与设备列表（不再要用户手点「刷新」）。
+  // 配置页（stage=setup）的设备卡与主界面（stage=home）都要跟着变：
+  // 电脑退出后最多一个轮询周期（10 秒）+ 云端列表更新就显示离线。
+  // 电脑端心跳 30 秒、过期窗口 75 秒；10 秒轮询让卡片在离线窗口到点时及时翻面。
   startOnlineWatch: function () {
     var self = this;
     if (this._onlineTimer) return;
     this._onlineTimer = setInterval(function () {
-      if (self.data.stage === 'home' && !self.data.lanOnly) self.syncOnline(true);
-    }, 20000);
+      if (self.data.lanOnly || self.data.stage === 'add' || self.data.pickMode) return;
+      self.pollStatus();
+    }, 10000);
+  },
+
+  // 轻量轮询：只拉一次设备列表 + 重算每台设备的在线状态，不触发认领/探测等重逻辑。
+  // 设备列表为空或请求失败时退回本地缓存，按心跳时间（fresh）该离线就离线。
+  pollStatus: function () {
+    var self = this;
+    var code = relay.getDeviceCode();
+    if (!code) return;
+    relay.listDevices().then(function (list) {
+      if (relay.getDeviceCode() !== code) return;
+      if (!Array.isArray(list) || !list.length) {
+        // 列表里没有我的设备了：交给完整 refresh 判解绑/占位，不在这里瞎猜
+        if (code) self.refresh();
+        return;
+      }
+      var deco = withOnline(list);
+      var hit = null;
+      for (var i = 0; i < list.length; i++) if (list[i].deviceCode === code) hit = list[i];
+      if (hit) link.rememberName(hit.name || hit.deviceCode);
+      var patch = { devices: deco, myDevices: deco };
+      if (hit) {
+        patch.connectedName = hit.name || hit.deviceCode;
+        patch.agentCount = (hit.agents || []).length;
+      }
+      self.setData(patch);
+      self.syncOnline(true, list);
+    }).catch(function () {
+      // 云端暂时连不上：用本地心跳重算在线状态，别把「在线」一直挂在屏幕上
+      var local = link.localDevices();
+      if (local.length) {
+        self.setData({ devices: local, myDevices: local });
+        self.syncOnline(true);
+      } else {
+        self.syncOnline(true);
+      }
+    });
   },
 
   stopOnlineWatch: function () {
@@ -629,7 +668,7 @@ Page({
     if (this.data.signedOut) { this.doSignIn(); return; }
     wx.navigateTo({ url: '/pages/account/account' });
   },
-  // 点设备卡片 = 直接进，不用再填配对码、也不用再点测试连接
+  // 点设备卡片 = 先确认电脑真的在线再进；离线时只提示，不放进主界面/窗口页
   chooseDevice: function (e) {
     var self = this;
     var code = e.currentTarget.dataset.code;
@@ -638,8 +677,42 @@ Page({
     relay.setMock(false);
     this.setData({ chosenCode: code, code: code, connectedName: name, mock: false });
 
+    wx.showLoading({ title: '检查电脑…' });
+    link.check(true).then(function (st) {
+      if (relay.getDeviceCode() !== code) { wx.hideLoading(); return; }
+      if (!st.online) {
+        wx.hideLoading();
+        // 卡片立刻翻成离线（不靠下一次轮询）
+        var ds = [];
+        var cur = self.data.myDevices || [];
+        for (var i = 0; i < cur.length; i++) {
+          var c = {};
+          for (var k in cur[i]) c[k] = cur[i][k];
+          if (c.deviceCode === code) { c.online = false; c.pending = false; }
+          ds.push(c);
+        }
+        self.setData({ devices: ds, myDevices: ds, online: false });
+        wx.showModal({
+          title: '电脑离线',
+          content: (st.reason || '这台电脑当前不在线') + '。先启动电脑上的 kuaichuan.exe 再打开。',
+          showCancel: false,
+          confirmText: '知道了'
+        });
+        return;
+      }
+      self._enterDevice(code);
+    }).catch(function () {
+      wx.hideLoading();
+      wx.showToast({ title: '连不上电脑，请检查网络', icon: 'none' });
+    });
+  },
+
+  // 确认在线后的实际进入路径（原先 chooseDevice 里的认领/复用逻辑）
+  _enterDevice: function (code) {
+    var self = this;
     // 已归属的设备复用有效会话，不把“选中”当作一次新认领。
     if (relay.cloudToken() && this.data.myDevices.some(function (d) { return d.deviceCode === code && d.mine; })) {
+      wx.hideLoading();
       this._configuring = false;
       wx.setStorageSync(SETUP_KEY, true);
       this.setData({ stage: 'home', hint: '' });
@@ -657,6 +730,7 @@ Page({
     }).then(function () {
       wx.hideLoading();
       wx.setStorageSync(SETUP_KEY, true);
+      self._configuring = false;
       self.setData({
         testing: false, stage: 'home',
         hint: bindWhy ? ('已连上，但没绑到账号：' + bindWhy) : ''
