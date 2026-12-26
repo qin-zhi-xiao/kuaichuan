@@ -105,6 +105,14 @@ tcb cloudrun deploy -e functional-smelt-d7ez3dy225874ca --service-name relay \
   `EnvParams.CLOUDBASE_APIKEY`；或改用 `KC_DATABASE_URL` 直连 PG（需 `VpcConf`）。
   API Key 是管理员级高敏感凭据，只在创建时返回一次明文，务必只写入云端环境变量，
   **严禁**写进源码、日志、聊天或客户端；轮换后要同步更新 `EnvParams` 并重新部署。
+- **2026-12-26 09:40 已闭环**：`relay-015` 注入专用 `CLOUDBASE_APIKEY` 后部署成功
+  （`Status=normal`、`FlowRatio=100`、`check_eks_virtual_service: succ`）。
+  自检 `GET /health` 返回 `{"ok":true,"svc":"kuaichuan-relay","bindingProtocol":1}`（新代码特征字段）；
+  PG `kc_private.bindings` 0 行，设备归属表已可用。旧版 `relay-010` 是 `KC_STORE=mem`，
+  切换后设备归属记录需手机端用配对码重新认领一次。
+  当前 `EnvParams` 含 `KC_DEV_SECRET` / `KC_SESS_SECRET` / `CLOUDBASE_APIKEY`，
+  `InternalAccess=open`；`KC_API_KEY` 尚未配置，裸管理员请求会 `401 KC_API_KEY 未配置`，
+  设备令牌与小程序会话两条正常链路不受影响。
 
 ## 网关鉴权
 
