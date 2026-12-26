@@ -174,6 +174,44 @@ function extractFiles(text) {
 }
 var SID_SEQ = 1;
 
+// 对话内调控：直接读写当前 Agent 的原生配置，用的仍是 agentcfg 页同一套接口
+// （agent_profiles / profile_read / profile_write），只是摆到了对话页上。
+var CTRL_TTL = 20000;
+
+function merge(a, b) {
+  var out = {};
+  Object.keys(a || {}).forEach(function (k) { out[k] = a[k]; });
+  Object.keys(b || {}).forEach(function (k) { out[k] = b[k]; });
+  return out;
+}
+
+// 折叠时的一句话摘要：只挑真的设了的项
+function ctrlSummaryOf(fields) {
+  var parts = [];
+  for (var i = 0; i < fields.length; i++) {
+    var f = fields[i];
+    if (!f.value) continue;
+    var v = f.value;
+    if (f.kind === 'bool') v = v === 'true' ? '开' : '关';
+    parts.push(f.label + ' ' + v);
+  }
+  if (!parts.length) return '这家的设置还没定，点开选';
+  var s = parts.join(' · ');
+  return s.length > 32 ? s.slice(0, 31) + '…' : s;
+}
+
+// 展开后的面板高度（scroll-view 必须有确定高度才能滚动）
+function ctrlHeightOf(fields) {
+  var h = 122;
+  for (var i = 0; i < fields.length; i++) {
+    var f = fields[i];
+    h += 112 + (f.hint ? 34 : 0) + (f.kind === 'bool' ? 0 : 86);
+  }
+  if (h < 260) h = 260;
+  if (h > 760) h = 760;
+  return h;
+}
+
 function nowTime() {
   var d = new Date();
   var h = d.getHours(), m = d.getMinutes();
@@ -206,7 +244,16 @@ Page({
     ptyOn: false,
     ptyHint: '',
     pending: null,
-    fileView: null
+    fileView: null,
+    // 对话内调控面板
+    ctrlFields: [],
+    ctrlOpen: false,
+    ctrlSummary: '',
+    ctrlDirty: false,
+    ctrlSaving: false,
+    ctrlLoading: false,
+    ctrlErr: '',
+    ctrlBodyH: 320
   },
 
   // ---- 文件回看：点 chip 拉文件内容 ----
@@ -276,6 +323,7 @@ Page({
       this.setData({ sessions: saved });
     }
     this.loadAgents();
+    this.loadCtrl();
   },
 
   onHide: function () { this.stopBusyTimer(); this._clearTimer(); },
@@ -285,6 +333,7 @@ Page({
     this.loadAgents();
     this.refreshMode();
     this.refreshPush();
+    this.loadCtrl();
     // 切走再回来：接着读屏幕（智能体在电脑那边没停）
   },
 
@@ -293,16 +342,175 @@ Page({
     wx.navigateTo({ url: '/pages/agentcfg/agentcfg' });
   },
 
-  // 点某一家 Agent 右侧的齿轮，直达它的专属设置页
-  goAgentConfig: function (e) {
-    var name = e.currentTarget.dataset.name || '';
-    this.setData({ pickerOpen: false, drawerOpen: false });
-    wx.navigateTo({ url: '/pages/agentcfg/agentcfg' + (name ? '?agent=' + encodeURIComponent(name) : '') });
+  // ---- 对话内调控：当前 Agent 的原生设置直接摆在对话页 ----
+  // 元数据（有哪些字段）走 agent_profiles，值逐项 profile_read。
+  // 切换智能体 / 进入页面时按 TTL 缓存，展开时如果失败可点「重读」。
+  loadCtrl: function (force) {
+    var self = this;
+    var name = this.data.currentAgent || '';
+    this._ctrlCache = this._ctrlCache || {};
+    this._ctrlProfiles = this._ctrlProfiles || {};
+    var switched = this._ctrlAgent !== name;
+    this._ctrlAgent = name;
+    if (!name) {
+      this._ctrlLoadingFor = null;
+      this.setData({ ctrlFields: [], ctrlSummary: '', ctrlOpen: false, ctrlDirty: false, ctrlErr: '', ctrlLoading: false });
+      return;
+    }
+    // onLoad 与 onShow 紧挨着触发，别把同一家的读取发两遍
+    if (!force && this._ctrlLoadingFor === name) return;
+    var hit = this._ctrlCache[name];
+    if (!force && hit && Date.now() - hit.at < CTRL_TTL) {
+      this._ctrlProfiles[name] = hit.profile;
+      this.setData({
+        ctrlFields: hit.fields,
+        ctrlSummary: hit.summary,
+        ctrlBodyH: ctrlHeightOf(hit.fields),
+        ctrlErr: '',
+        ctrlLoading: false,
+        ctrlDirty: false,
+        ctrlOpen: switched ? false : this.data.ctrlOpen
+      });
+      return;
+    }
+    this._ctrlLoadingFor = name;
+    this.setData({ ctrlLoading: true, ctrlErr: '', ctrlSummary: '读取中…', ctrlOpen: switched ? false : this.data.ctrlOpen, ctrlDirty: false });
+    relay.configRequest('agent_profiles', {}).then(function (r) {
+      if (!r || !r.ok) throw new Error((r && r.error) || '读取失败');
+      if (self.data.currentAgent !== name) return null;
+      var all = r.profiles || [];
+      var p = null;
+      for (var i = 0; i < all.length; i++) {
+        if (all[i].id === name) { p = all[i]; break; }
+      }
+      if (!p) {
+        self._ctrlLoadingFor = null;
+        self.setData({ ctrlLoading: false, ctrlFields: [], ctrlSummary: '', ctrlErr: '', ctrlOpen: false });
+        return null;
+      }
+      self._ctrlProfiles[name] = p;
+      var items = (p.fields || []).map(function (f) {
+        return {
+          key: f.key, label: f.label, kind: f.kind, options: f.options || [], hint: f.hint || '',
+          value: '', exists: false, optionIndex: 0, changed: false
+        };
+      });
+      return Promise.all(items.map(function (f) {
+        return relay.configRequest('profile_read', { configId: p.configId, field: f.key })
+          .then(function (rr) {
+            return (rr && rr.ok) ? { value: rr.value || '', exists: !!rr.exists } : null;
+          }).catch(function () { return null; });
+      })).then(function (vals) {
+        if (self.data.currentAgent !== name) { self._ctrlLoadingFor = null; return; }
+        self._ctrlLoadingFor = null;
+        var any = false;
+        var next = items.map(function (f, idx) {
+          var v = vals[idx];
+          if (v) any = true;
+          v = v || { value: '', exists: false };
+          var oi = (f.options || []).indexOf(v.value);
+          return merge(f, {
+            value: v.value, exists: v.exists,
+            optionIndex: oi >= 0 ? oi : 0, changed: false
+          });
+        });
+        var summary = any ? ctrlSummaryOf(next) : '读不到当前值，点开重试';
+        self._ctrlCache[name] = { fields: next, summary: summary, profile: p, at: Date.now() };
+        self.setData({
+          ctrlLoading: false,
+          ctrlFields: next,
+          ctrlSummary: summary,
+          ctrlBodyH: ctrlHeightOf(next),
+          ctrlErr: any ? '' : '读不到当前值，点「重读」再试',
+          ctrlDirty: false
+        });
+      });
+    }).catch(function (e) {
+      if (self.data.currentAgent !== name) return;
+      self._ctrlLoadingFor = null;
+      self.setData({
+        ctrlLoading: false,
+        ctrlFields: [],
+        ctrlSummary: '调控读取失败',
+        ctrlErr: '调控读取失败：' + ((e && e.message) ? e.message : e)
+      });
+    });
   },
 
-  goCurrentAgentConfig: function () {
+  toggleCtrl: function () {
+    var open = !this.data.ctrlOpen;
+    if (open && !this.data.ctrlFields.length && !this.data.ctrlLoading) this.loadCtrl(true);
+    this.setData({ ctrlOpen: open, ctrlBodyH: ctrlHeightOf(this.data.ctrlFields) });
+  },
+
+  reloadCtrl: function () {
+    this.loadCtrl(true);
+  },
+
+  patchCtrl: function (idx, patch) {
+    var fields = this.data.ctrlFields.slice();
+    if (!fields[idx]) return;
+    fields[idx] = merge(patch ? merge(fields[idx], patch) : fields[idx], { changed: true });
+    var dirty = false;
+    for (var i = 0; i < fields.length; i++) if (fields[i].changed) dirty = true;
+    this.setData({ ctrlFields: fields, ctrlDirty: dirty, ctrlErr: '' });
+  },
+
+  onCtrlPicker: function (e) {
+    var idx = Number(e.currentTarget.dataset.i);
+    var f = this.data.ctrlFields[idx];
+    if (!f) return;
+    var val = (f.options || [])[Number(e.detail.value)] || '';
+    this.patchCtrl(idx, { value: val, optionIndex: Number(e.detail.value) });
+  },
+
+  onCtrlSwitch: function (e) {
+    this.patchCtrl(Number(e.currentTarget.dataset.i), { value: e.detail.value ? 'true' : 'false' });
+  },
+
+  onCtrlInput: function (e) {
+    this.patchCtrl(Number(e.currentTarget.dataset.i), { value: e.detail.value });
+  },
+
+  // 串行写：每次 profile_write 都是「读原文件 → 改一键 → 写回」，并发会互相覆盖
+  saveCtrl: function () {
+    var self = this;
     var name = this.data.currentAgent || '';
-    wx.navigateTo({ url: '/pages/agentcfg/agentcfg' + (name ? '?agent=' + encodeURIComponent(name) : '') });
+    var p = (this._ctrlProfiles || {})[name];
+    if (!p || this.data.ctrlSaving) return;
+    var changes = this.data.ctrlFields.filter(function (f) { return f.changed; });
+    if (!changes.length) {
+      wx.showToast({ title: '没有改动', icon: 'none' });
+      return;
+    }
+    wx.showModal({
+      title: '保存到电脑？',
+      content: '只改你调整过的字段，写前会自动备份原文件，密钥与其他配置不动。',
+      confirmText: '保存',
+      success: function (res) {
+        if (!res.confirm) return;
+        self.setData({ ctrlSaving: true, ctrlErr: '' });
+        var chain = Promise.resolve();
+        for (var i = 0; i < changes.length; i++) {
+          (function (f) {
+            chain = chain.then(function () {
+              return relay.configRequest('profile_write', { configId: p.configId, field: f.key, value: f.value });
+            }).then(function (r) {
+              if (!r || !r.ok) throw new Error((r && r.error) || '写入失败');
+            });
+          })(changes[i]);
+        }
+        chain.then(function () {
+          self.setData({ ctrlSaving: false, ctrlDirty: false });
+          wx.showToast({ title: '已保存', icon: 'success' });
+          if (self._ctrlCache) delete self._ctrlCache[name];
+          self.loadCtrl(true);
+        }).catch(function (e) {
+          self.setData({ ctrlSaving: false });
+          wx.showToast({ title: '保存失败：' + ((e && e.message) ? e.message : e), icon: 'none' });
+        });
+      }
+    });
   },
 
   // ---- 跑完叫我 ----
@@ -441,6 +649,7 @@ Page({
       drawerOpen: false
     });
     wx.setStorageSync(STORE, list);
+    this.loadCtrl();
   },
 
   newChat: function () {
@@ -467,6 +676,7 @@ Page({
       messages: s.messages || [],
       drawerOpen: false
     });
+    this.loadCtrl();
     this.scrollEnd();
   },
 
@@ -491,6 +701,7 @@ Page({
           currentAgent: name,
           messages: this.data.sessions[i].messages || []
         });
+        this.loadCtrl();
         this.scrollEnd();
         return;
       }

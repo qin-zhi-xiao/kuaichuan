@@ -40,7 +40,7 @@ page { height: 100%; }
 }
 .drawer-title { font-size: var(--fs-lg); color: var(--c-text); font-weight: 600; }
 .drawer-new { font-size: var(--fs-2xl); color: var(--c-text-3); line-height: 1; padding: 0 8rpx; }
-.drawer-list { flex: 1; padding: 0 16rpx; }
+.drawer-list { flex: 1; min-height: 0; padding: 0 16rpx; }
 .sess { padding: 22rpx 20rpx; border-radius: var(--r-md); margin-bottom: var(--sp-1); }
 .sess:active { background: var(--c-surface-2); }
 .sess-on { background: var(--ag-bubble-2); }
@@ -100,23 +100,65 @@ page { height: 100%; }
 }
 .send-on { background: var(--c-accent); color: var(--c-surface); }
 
+/* ---------- 对话内调控（当前 Agent 的原生设置） ---------- */
+.ctrl { background: var(--c-surface); border-bottom: 1rpx solid var(--c-line-3); }
+.ctrl-head { display: flex; align-items: center; padding: 16rpx 24rpx; }
+.ctrl-tag {
+  flex-shrink: 0; margin-right: 14rpx;
+  padding: 4rpx 16rpx; border-radius: var(--r-full);
+  background: var(--c-text); color: var(--c-bg);
+  font-size: var(--fs-xs); font-weight: 600; line-height: 1.5;
+}
+.ctrl-summary {
+  flex: 1; min-width: 0;
+  font-size: var(--fs-xs); color: var(--c-text-3);
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.ctrl-arrow { flex-shrink: 0; margin-left: 12rpx; font-size: var(--fs-xs); color: var(--c-text-4); }
+.ctrl-body { background: var(--c-bg); border-top: 1rpx solid var(--c-line-3); box-sizing: border-box; }
+.ctrl-row { padding: 20rpx 24rpx 22rpx; border-bottom: 1rpx solid var(--c-line-3); }
+.ctrl-top { display: flex; align-items: center; justify-content: space-between; }
+.ctrl-name { font-size: var(--fs-base); color: var(--c-text); }
+.ctrl-state { font-size: var(--fs-xs); color: var(--c-text-4); }
+.ctrl-hint { display: block; margin-top: 4rpx; font-size: var(--fs-xs); color: var(--c-text-4); line-height: 1.4; }
+.ctrl-picker, .ctrl-input {
+  margin-top: 14rpx; box-sizing: border-box;
+  padding: 16rpx 22rpx; border-radius: var(--r-md);
+  background: var(--c-surface); border: 1rpx solid var(--c-line);
+  font-size: var(--fs-sm); color: var(--c-text);
+}
+.ctrl-input { height: 76rpx; }
+.ctrl-row switch { display: block; margin-top: 14rpx; }
+.ctrl-loading { padding: 24rpx; text-align: center; font-size: var(--fs-xs); color: var(--c-text-4); }
+.ctrl-foot { display: flex; align-items: center; padding: 20rpx 24rpx; }
+.ctrl-tip { flex: 1; min-width: 0; font-size: var(--fs-xs); color: var(--c-text-4); }
+.ctrl-reload { flex-shrink: 0; margin-right: 16rpx; padding: 12rpx 8rpx; font-size: var(--fs-xs); color: var(--c-text-3); }
+.ctrl-save {
+  flex-shrink: 0; padding: 14rpx 40rpx; border-radius: var(--r-full);
+  background: var(--c-surface-2); color: var(--c-text-4);
+  font-size: var(--fs-sm); font-weight: 600;
+}
+.ctrl-save-on { background: var(--c-text); color: var(--c-bg); }
+
 /* ---------- 智能体选择 ---------- */
 .picker-mask { position: fixed; left: 0; top: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.28); z-index: 60; }
 .picker {
-  position: fixed; left: 0; right: 0; bottom: 0; max-height: 70vh;
+  position: fixed; left: 0; right: 0; bottom: 0; height: 68vh;
   background: var(--c-surface); box-shadow: var(--shadow-pop);
   border-radius: 32rpx 32rpx 0 0; z-index: 70;
   transform: translateY(100%); transition: transform .22s ease;
-  display: flex; flex-direction: column;
+  display: flex; flex-direction: column; overflow: hidden;
 }
 .picker-open { transform: translateY(0); }
 .picker-head {
+  flex-shrink: 0;
   display: flex; align-items: center; justify-content: space-between;
   padding: 28rpx 28rpx 16rpx;
 }
 .picker-title { font-size: 30rpx; color: var(--c-text); font-weight: 600; }
 .picker-close { font-size: 30rpx; color: var(--c-text-4); padding: 0 8rpx; }
-.picker-list { padding: 0 20rpx 40rpx; }
+/* scroll-view 在 flex 列里必须拿到确定高度（flex:1 + height:0）才能上下滑动 */
+.picker-list { flex: 1; height: 0; min-height: 0; box-sizing: border-box; padding: 0 20rpx 40rpx; }
 .picker-item { display: flex; align-items: center; padding: 22rpx 18rpx; border-radius: 14rpx; margin-bottom: var(--sp-2); }
 .picker-item:active { background: var(--c-surface-2); }
 .picker-on { background: var(--ag-bubble-2); border: 1rpx solid var(--c-line-2); }
