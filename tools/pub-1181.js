@@ -1,4 +1,6 @@
-// 发布当前项目：版本号改为 1.18.4，点弹窗「发布」并跟踪结果
+// 发布当前项目：版本号改为指定值（默认 1.18.5），点弹窗「发布」并跟踪结果
+// 用法：node pub-1181.js [版本号]（先点顶部「发布」打开弹窗）
+const VER = process.argv[2] || '1.18.5';
 const http = require('http');
 const getJson = p => new Promise((res, rej) => {
   http.get({ host: '127.0.0.1', port: 9222, path: p }, r => {
@@ -50,11 +52,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, nativeVirtualKeyCode: 65, modifiers: 2, commands: ['selectAll'] });
   await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, nativeVirtualKeyCode: 65, modifiers: 2 });
   await sleep(250);
-  await send('Input.insertText', { text: '1.18.4' });
+  await send('Input.insertText', { text: VER });
   await sleep(700);
   const ver = await js(`(function(){var e=document.querySelectorAll('input');for(var i=0;i<e.length;i++)if(String(e[i].placeholder||'').indexOf('1.0.0')>=0)return String(e[i].value);return '?';})()`);
   console.log('改后版本号: ' + ver);
-  if (ver !== '1.18.4') { console.log('版本号没改成，中止'); ws.close(); process.exit(1); }
+  if (ver !== VER) { console.log('版本号没改成，中止'); ws.close(); process.exit(1); }
 
   // 2) 点弹窗里的绿色「发布」按钮（取底部按钮，排除顶部工具栏同名按钮）
   const pub = await js(`(function(){

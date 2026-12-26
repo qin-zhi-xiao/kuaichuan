@@ -370,7 +370,8 @@ async function writeEditor(content) {
   };
 
   let via = '';
-  const CH = ARGS.includes('--export-check') ? content.length : 3500;
+  // 分块大小与是否跳过回读校验无关：整文件一次性粘贴在 Monaco 里会静默落空。
+  const CH = 3500;
   const chunks = [];
   for (let i = 0; i < content.length; i += CH) chunks.push(content.slice(i, i + CH));
   const writeClip = t => cdp.js(`navigator.clipboard.writeText(${JSON.stringify(t)}).then(function(){return 'ok'}).catch(function(e){return 'fail:'+e.message})`);
