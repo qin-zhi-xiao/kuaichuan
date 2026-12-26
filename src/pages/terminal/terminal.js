@@ -152,6 +152,9 @@ Page({
 
   onLoad: function (options) {
     this.setData({ sid: (options && options.sid) || 'main' });
+    // 本地有绑定痕迹就先备好离线文案，别等网络判定完才从「未连接」跳成「名字 · 离线」
+    var ls = link.localState();
+    if (ls.bound) this.setData({ offLabel: (ls.name || ls.code || '已绑定电脑') + ' · 离线' });
     this.rx = '';        // 已解码但还没切完的文本
     this.tail = null;    // 半个 UTF-8 字符
     this.lastSeq = 0;

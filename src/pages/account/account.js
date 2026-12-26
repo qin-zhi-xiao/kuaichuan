@@ -41,7 +41,10 @@ Page({
     if (user.isLoggedIn()) this.fill(user.current());
     // 刚重置过就别再回填设备了，否则看起来像没清干净
     if (this._justReset) return;
-    // 云端已经把设备整理好了（含 mine / agents / online），直接用
+    // 本地缓存的设备先摆出来（在线状态按心跳当场算），云端回来再覆盖
+    var local = link.localDevices();
+    if (local.length) this.setData({ devices: local });
+    // 云端已经把设备整理好了（含 mine / agents），直接用
     relay.listDevices().then(function (list) {
       // 在线与否改由手机端按心跳时间自算（link.fresh，75s），不用云端的 online 字段
       var out = [];

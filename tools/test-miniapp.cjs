@@ -33,7 +33,9 @@ function pairing(request) {
   };
   const mocks = {user:{}, link:{
     invalidate() {}, fresh: d => !!d && !!Number(d.lastSeen) && Date.now() - Number(d.lastSeen) < 75000,
-    rememberName() {}, savedName: () => '', localBound: () => false
+    rememberName() {}, savedName: () => '', localBound: () => false,
+    localState: () => ({ bound: true, code: saved.kc_device_code || '', name: '' }),
+    localDevices: () => []
   }};
   for (const name of ['net','relay']) {
     const module = {exports:{}};
@@ -261,4 +263,38 @@ test('fresh heartbeat is still online, and unknown device without pairing is not
   st = await link.check(true);
   assert.equal(st.online, false);
   assert.equal(st.bound, false);
+});
+
+test('localDevices shows cached/known bound device offline immediately without network', async () => {
+  const saved = {
+    kc_cloud_token: 'session-1', kc_device_code: '222222', kc_setup_done: true,
+    kc_bound_name: '书房电脑',
+    kc_devices_cache: { at: Date.now(), list: [{ deviceCode: '222222', name: '书房电脑', lastSeen: Date.now() - 120000 }] }
+  };
+  const wx = { getStorageSync: k => saved[k], setStorageSync: (k, v) => { saved[k] = v; } };
+  const relay = {
+    cloudToken: () => saved.kc_cloud_token, getDeviceCode: () => saved.kc_device_code,
+    cachedList: () => (saved.kc_devices_cache && saved.kc_devices_cache.list) || [],
+    listDevices: () => Promise.reject(new Error('offline'))
+  };
+  const net = { getLanHost: () => '', probeLan: () => Promise.resolve(false), onChange() {} };
+  const mod = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/utils/link.js'), 'utf8'), {
+    module: mod, wx, Date, Number, String, Promise, setTimeout, clearTimeout,
+    require: p => (path.basename(p, '.js') === 'net' ? net : relay)
+  });
+  const link = mod.exports;
+  const out = link.localDevices();
+  assert.equal(out.length, 1);
+  assert.equal(out[0].deviceCode, '222222');
+  assert.equal(out[0].name, '书房电脑');
+  assert.equal(out[0].online, false);
+  assert.equal(out[0].pending, undefined);
+
+  // 没有任何缓存，但有本地绑定痕迹：立刻给一张「检测中…」占位卡
+  delete saved.kc_devices_cache;
+  const out2 = link.localDevices();
+  assert.equal(out2.length, 1);
+  assert.equal(out2[0].pending, true);
+  assert.equal(out2[0].name, '书房电脑');
 });

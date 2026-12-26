@@ -57,7 +57,7 @@ Page({
     // 局域网直连模式：不登录、不碰云，只用 net.js 直连电脑
     lanOnly: false,
     // 构建标记：手机上看到的这行字就是「现在跑的是哪一版」
-    build: '1.18.8'
+    build: '1.18.9'
   },
 
   onLoad: function (options) {
@@ -91,16 +91,25 @@ Page({
     });
     this.loadSessions();
     this.loadLan();
+    // 先用本地缓存/绑定痕迹秒出设备卡（不必等云端、也不必等电脑端检测），
+    // 随后 refresh/syncOnline 拿到云端结果再原地校正在线状态与名字。
+    this.hydrateLocal();
     this.startWatch();
     // 存过地址就试着连一次；连上才自动进主界面，连不上就老实待在配置页
     var netmod = require('../../utils/net.js');
     if (netmod.getLanHost()) this.tryEnterHome();
-    var self = this;
-    if (!lanOnly) {
-      relay.cloudProbe().then(function (r) {
-        self.setData({ cloudMsg: (r.ok ? '' : '✗ ') + r.msg });
-      });
-    }
+  },
+
+  // 首屏本地渲染：缓存设备列表 + 当前绑定码的占位卡 + 已记下的设备名
+  hydrateLocal: function () {
+    var code = relay.getDeviceCode() || '';
+    var st = link.localState();
+    var list = link.localDevices();
+    var patch = { devices: list, myDevices: list };
+    if (code && !patch.chosenCode) patch.chosenCode = code;
+    if (!code && st.code) patch.code = st.code;
+    if (!this.data.connectedName && st.bound) patch.connectedName = st.name || st.code || '';
+    this.setData(patch);
   },
 
   // ---- 窗口列表 ----
@@ -256,6 +265,8 @@ Page({
       this.loadLan();
     } else {
       this.loginUser();
+      // 进来先把本地缓存的设备卡摆上，云端结果到了再覆盖
+      if (this.data.stage !== 'add') this.hydrateLocal();
       if (this.data.stage !== 'add') this.refresh();
       this.loadLan(); // 配置连接页要能看到局域网里的那台电脑
     }
@@ -422,6 +433,7 @@ Page({
   refresh: function () {
     var self = this;
     if (this.data.lanOnly) return;
+    if (!this.data.myDevices || !this.data.myDevices.length) this.hydrateLocal();
     var id = this._refreshId = (this._refreshId || 0) + 1;
     var chosen = relay.getDeviceCode();
     var session = relay.cloudToken();
@@ -435,7 +447,16 @@ Page({
     }
     function uncertain() {
       if (!current()) return;
-      self.setData({ online: !!self.data.lanOk, hint: '暂时无法核实设备归属，已保留配对信息，请稍后刷新' });
+      // 云端这次没回话：占位卡的「检测中…」不能一直挂着，改成离线
+      var ds = [];
+      var cur = self.data.myDevices || [];
+      for (var i = 0; i < cur.length; i++) {
+        var c = {};
+        for (var k in cur[i]) c[k] = cur[i][k];
+        if (c.pending) { c.pending = false; c.online = false; }
+        ds.push(c);
+      }
+      self.setData({ online: !!self.data.lanOk, devices: ds, myDevices: ds, hint: '暂时无法核实设备归属，已保留配对信息，请稍后刷新' });
     }
     return relay.listDevices().then(function (list) {
       if (!current()) return;

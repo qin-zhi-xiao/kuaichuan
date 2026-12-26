@@ -64,6 +64,45 @@ function savedName() {
   try { return wx.getStorageSync(NAME_KEY) || ''; } catch (e) { return ''; }
 }
 
+// 本地能否秒判「绑定过」：只看存储，不发任何网络请求。
+// 页面首屏先拿它渲染「名字 · 离线」，再等云端结果校正，不用干等电脑检测。
+function localState() {
+  var code = '';
+  try { code = relay.getDeviceCode() || ''; } catch (e) {}
+  var b = localBound(code);
+  return { bound: b, code: code, name: b ? (savedName() || '') : '' };
+}
+
+// 本地缓存的设备列表（上次云端 listDevices 的结果）+ 本地绑定痕迹。
+// 每台设备的 online 按心跳时间当场重算（fresh），返回给页面直接 wx:for 渲染。
+function localDevices() {
+  var raw = [];
+  try { raw = (relay.cachedList && relay.cachedList()) || []; } catch (e) {}
+  var out = [];
+  var seen = {};
+  for (var i = 0; i < raw.length; i++) {
+    var d = raw[i] || {};
+    if (!d.deviceCode || seen[d.deviceCode]) continue;
+    seen[d.deviceCode] = 1;
+    var c = {};
+    for (var k in d) c[k] = d[k];
+    c.online = fresh(d);
+    out.push(c);
+  }
+  var st = localState();
+  if (st.bound && st.code && !seen[st.code]) {
+    // 缓存里还没有这台（换过手机/刚绑定）：先摆一张占位卡，状态「检测中…」
+    out.unshift({
+      deviceCode: st.code,
+      name: st.name || st.code,
+      lastSeen: 0,
+      online: false,
+      pending: true
+    });
+  }
+  return out;
+}
+
 // 本地有没有「曾经配对成功过」的痕迹：配对成功标记 / 手填过局域网地址
 function localBound(code) {
   try {
@@ -131,12 +170,14 @@ function check(force, preList) {
   if (!force && cache && Date.now() - cache.at < TTL) return Promise.resolve(cache.value);
   var code = relay.getDeviceCode();
   var host = net.getLanHost();
-  var p = host
-    ? net.probeLan().then(function (ok) {
-        if (ok) return { online: true, bound: true, mode: 'lan', name: host };
-        return cloudCheck(code, preList); // 局域网不通 → 回退云端，不再直接判死刑
-      })
-    : cloudCheck(code, preList);
+  // 局域网探测（最长 1.2 秒）和云端查心跳互不依赖：并行跑，局域网通了就用局域网。
+  // 以前先等局域网探完超时才查云端，电脑关着时白白多等一截。
+  var lanP = host ? net.probeLan() : Promise.resolve(false);
+  var cloudP = cloudCheck(code, preList);
+  var p = lanP.then(function (ok) {
+    if (ok) return { online: true, bound: true, mode: 'lan', name: host };
+    return cloudP;
+  });
   return p.then(function (st) {
     cache = { at: Date.now(), value: st };
     return st;
@@ -163,5 +204,7 @@ module.exports = {
   fresh: fresh,
   rememberName: rememberName,
   savedName: savedName,
-  localBound: localBound
+  localBound: localBound,
+  localState: localState,
+  localDevices: localDevices
 };

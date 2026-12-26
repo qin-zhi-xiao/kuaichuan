@@ -44,6 +44,9 @@ Page({
   onLoad: function () {
     var saved = wx.getStorageSync('kc_shell') || 'gitbash';
     this.setData({ shell: saved });
+    // 本地先按「已绑定」显示名字 · 离线，link.check 回来再校正在线状态
+    var ls = link.localState();
+    if (ls.bound) this.setData({ bound: true, connectedName: ls.name || ls.code });
     this.detect();
     this.refreshOnline();
   },

@@ -323,6 +323,11 @@ Page({
     } else {
       this.setData({ sessions: saved });
     }
+    // 先用本地存储里的绑定痕迹顶上顶栏（「名字 · 离线」），不等云端/电脑端检测
+    var ls = link.localState();
+    if (ls.bound) {
+      this.setData({ bound: true, deviceName: this.data.deviceName || ls.name || ls.code });
+    }
     this.loadAgents();
     this.loadCtrl();
   },

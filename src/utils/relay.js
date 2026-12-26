@@ -184,15 +184,58 @@ function ensureToken() {
   }).catch(function () { return ''; });
 }
 
+// ---- 设备列表的内存去重 + 本地缓存 ----
+// 首页 onLoad 的 loadLan→syncOnline 与 onShow 的 refresh 会几乎同时要设备列表；
+// 以前各打一趟 HTTPS。现在同一时刻只发一个请求，两处共享结果。
+// 成功结果落一份到本地（kc_devices_cache），下次打开先用它秒出设备卡，再后台校正。
+var LIST_CACHE_KEY = 'kc_devices_cache';
+var _listInflight = null;
+
+function saveListCache(list) {
+  try {
+    var slim = [];
+    var all = list || [];
+    for (var i = 0; i < all.length && i < 20; i++) {
+      var d = all[i] || {};
+      slim.push({
+        deviceCode: d.deviceCode || '',
+        name: d.name || '',
+        alias: d.alias || '',
+        lastSeen: d.lastSeen || 0,
+        lanIp: d.lanIp || '',
+        lanPort: d.lanPort || 0
+      });
+    }
+    wx.setStorageSync(LIST_CACHE_KEY, { at: Date.now(), list: slim });
+  } catch (e) {}
+}
+
+function cachedList() {
+  try {
+    var c = wx.getStorageSync(LIST_CACHE_KEY);
+    if (c && Array.isArray(c.list)) return c.list;
+  } catch (e) {}
+  return [];
+}
+
+function clearListCache() {
+  try { wx.removeStorageSync(LIST_CACHE_KEY); } catch (e) {}
+}
+
 function listDevices() {
+  if (_listInflight) return _listInflight;
   // Never turn a timeout, expired session or malformed response into "no devices".
   var ready = CLOUD_BASE && cloudToken() ? Promise.resolve() : Promise.resolve().then(ensureToken);
-  return ready.then(function () {
+  _listInflight = ready.then(function () {
     return call('devices', {});
   }).then(function (r) {
     if (!r || r.ok !== true || !Array.isArray(r.list)) throw new Error('设备列表暂不可用');
+    // 空列表多半是「还没归属/暂时不可用」，别拿它覆盖本地缓存
+    if (r.list.length) saveListCache(r.list);
     return r.list;
   });
+  _listInflight.then(function () { _listInflight = null; }, function () { _listInflight = null; });
+  return _listInflight;
 }
 
 function bindingStatus(code) {
@@ -208,6 +251,7 @@ function forgetReleased(code, token) {
   var net = require('./net.js');
   wx.removeStorageSync(KEYS.deviceCode);
   wx.removeStorageSync('kc_setup_done');
+  clearListCache();
   net.setLanHost('');
   net.setLanToken('');
   cloudForget();
@@ -554,6 +598,8 @@ module.exports = {
   getDeviceCode: getDeviceCode,
   setDeviceCode: setDeviceCode,
   listDevices: listDevices,
+  cachedList: cachedList,
+  clearListCache: clearListCache,
   run: run,
   getHistory: getHistory,
   getRecord: getRecord,

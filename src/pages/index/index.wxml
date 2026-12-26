@@ -107,7 +107,7 @@
           <text class="dot {{item.online ? 'dot-on' : 'dot-off'}}"></text>
           <text class="mono dev-line-name">{{item.name || '未命名电脑'}}</text>
         </view>
-        <text class="sub" style="font-size:var(--fs-xs);flex-shrink:0">{{item.online ? '在线' : '离线'}}</text>
+        <text class="sub" style="font-size:var(--fs-xs);flex-shrink:0">{{item.pending ? '检测中…' : (item.online ? '在线' : '离线')}}</text>
       </view>
       <view class="sub mono dev-line-code">{{item.deviceCode}}</view>
     </view>
