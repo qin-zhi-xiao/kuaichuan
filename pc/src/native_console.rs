@@ -428,7 +428,7 @@ unsafe extern "system" fn procedure(hwnd: Hwnd, msg: u32, wp: usize, lp: isize) 
     let app = dialog.launcher;
     match msg {
         INIT => {
-            dashboard::dark_title(hwnd);
+            dashboard::light_title(hwnd);
             dialog.update(hwnd);
             if SetTimer(hwnd, 1, 500, 0) == 0 {
                 EndDialog(hwnd, -1);

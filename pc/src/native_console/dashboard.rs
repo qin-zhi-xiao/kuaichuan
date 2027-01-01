@@ -1,15 +1,21 @@
 //! Double-buffered, DPI-scaled painting for the standard dialog controls.
 use super::{Hwnd, Model, AGENTS, BODY, HEADER, HINT, LOGS, NEXT, OVERVIEW, PAGE_SIZE, PREV};
 
-const BG: u32 = 0x0c0f13;
-const CARD: u32 = 0x151a21;
-const LINE: u32 = 0x262e38;
-const WHITE: u32 = 0xf2f5fa;
-const SOFT: u32 = 0xa2afbf;
-const GREEN: u32 = 0x6ae5a6;
-const TINT: u32 = 0x112a22;
-const BLUE: u32 = 0x91bdff;
-const AMBER: u32 = 0xf1c481;
+// 与手机端 src/styles/tokens.wxss 同一套浅色令牌（Apple 极简黑白灰）：
+// 灰底 + 纯白卡片；强调色就是黑本身；警告降级为灰，不靠彩色区分层级。
+const BG: u32 = 0xf5f5f7;
+const CARD: u32 = 0xffffff;
+const LINE: u32 = 0xe8e8ed;
+const TEXT: u32 = 0x1d1d1f;
+const SUB: u32 = 0x6e6e73;
+const ACCENT: u32 = 0x1d1d1f;
+const ACCENT_SOFT: u32 = 0xebebf0;
+const INFO: u32 = 0x424245;
+const WARN: u32 = 0x6e6e73;
+const ON_ACCENT: u32 = 0xffffff;
+const PRESS: u32 = 0xe5e5ea;
+const DISABLED: u32 = 0xaeaeb2;
+const SURFACE_3: u32 = 0xf0f0f2;
 const LEFT: u32 = 0;
 const CENTER: u32 = 1;
 const RIGHT: u32 = 2;
@@ -104,8 +110,9 @@ fn bgr(rgb: u32) -> u32 {
     rgb.swap_bytes() >> 8
 }
 
-pub(super) unsafe fn dark_title(hwnd: Hwnd) {
-    DwmSetWindowAttribute(hwnd, 20, &1, 4);
+pub(super) unsafe fn light_title(hwnd: Hwnd) {
+    // 浅色标题栏，与手机端浅色主题一致
+    DwmSetWindowAttribute(hwnd, 20, &0, 4);
     DwmSetWindowAttribute(hwnd, 35, &bgr(BG), 4);
 }
 
@@ -211,24 +218,24 @@ impl Canvas {
     fn sidebar(&self, m: &Model) {
         // 左侧栏（236×440 虚拟像素）：品牌、状态、导航。导航按钮是叠在其上的独立控件。
         self.box_at(232, 0, 2, self.height, 0, LINE, LINE);
-        self.box_at(20, 26, 42, 42, 12, GREEN, GREEN);
-        self.label("快", 20, 47, 42, 24, BG, 700, CENTER);
-        self.label("快传", 74, 47, 120, 26, WHITE, 700, LEFT);
-        self.label("电脑控制台", 20, 92, 200, 14, SOFT, 400, LEFT);
+        self.box_at(20, 26, 42, 42, 12, ACCENT, ACCENT);
+        self.label("快", 20, 47, 42, 24, ON_ACCENT, 700, CENTER);
+        self.label("快传", 74, 47, 120, 26, TEXT, 700, LEFT);
+        self.label("电脑控制台", 20, 92, 200, 14, SUB, 400, LEFT);
         self.label(
             &format!("v{}", crate::VERSION),
             20,
             116,
             200,
             12,
-            SOFT,
+            SUB,
             400,
             LEFT,
         );
         let (ink, fill) = if m.bound || m.lan {
-            (GREEN, TINT)
+            (ACCENT, ACCENT_SOFT)
         } else {
-            (AMBER, 0x2a2219)
+            (WARN, SURFACE_3)
         };
         self.box_at(20, 146, 196, 34, 17, fill, fill);
         self.box_at(36, 159, 8, 8, 4, ink, ink);
@@ -239,8 +246,8 @@ impl Canvas {
     fn overview(&self, m: &Model) {
         // The six-digit codes stay distinct even at a glance.
         self.box_at(24, 18, 329, 124, 14, CARD, LINE);
-        self.box_at(367, 18, 329, 124, 14, 0x11231f, 0x214438);
-        self.label("设备配对码", 44, 43, 270, 14, SOFT, 500, LEFT);
+        self.box_at(367, 18, 329, 124, 14, SURFACE_3, LINE);
+        self.label("设备配对码", 44, 43, 270, 14, SUB, 500, LEFT);
         let spaced = |s: &str| {
             if s.chars().count() == 6 {
                 s.chars()
@@ -252,44 +259,44 @@ impl Canvas {
             }
         };
         let code_size = if m.code.chars().count() > 6 { 20 } else { 40 };
-        self.label(&spaced(&m.code), 43, 84, 290, code_size, WHITE, 700, LEFT);
-        self.label(&m.device, 44, 120, 285, 13, SOFT, 400, LEFT);
+        self.label(&spaced(&m.code), 43, 84, 290, code_size, TEXT, 700, LEFT);
+        self.label(&m.device, 44, 120, 285, 13, SUB, 400, LEFT);
         if m.lan {
-            self.label("局域网地址", 387, 43, 165, 14, SOFT, 400, LEFT);
+            self.label("局域网地址", 387, 43, 165, 14, SUB, 400, LEFT);
             if m.addr.is_empty() {
-                self.label("未检测到本机 IP", 387, 84, 288, 22, AMBER, 700, LEFT);
+                self.label("未检测到本机 IP", 387, 84, 288, 22, WARN, 700, LEFT);
             } else {
-                self.label(&m.addr, 387, 84, 288, 24, WHITE, 700, LEFT);
+                self.label(&m.addr, 387, 84, 288, 24, TEXT, 700, LEFT);
             }
-            self.label("手机端选「直接连电脑（局域网）」", 387, 120, 285, 13, SOFT, 400, LEFT);
+            self.label("手机端选「直接连电脑（局域网）」", 387, 120, 285, 13, SUB, 400, LEFT);
         } else if !m.polled && !m.bound {
-            self.label("设备归属", 387, 43, 268, 14, SOFT, 400, LEFT);
-            self.label("正在确认", 387, 83, 270, 25, WHITE, 700, LEFT);
+            self.label("设备归属", 387, 43, 268, 14, SUB, 400, LEFT);
+            self.label("正在确认", 387, 83, 270, 25, TEXT, 700, LEFT);
             self.label(
                 "正在查询已有绑定，请稍候",
                 387,
                 120,
                 280,
                 13,
-                SOFT,
+                SUB,
                 400,
                 LEFT,
             );
         } else if !m.bound {
-            self.label("动态确认码", 387, 43, 165, 14, GREEN, 500, LEFT);
+            self.label("动态确认码", 387, 43, 165, 14, ACCENT, 500, LEFT);
             let timer = format!("{:02}:{:02} 后刷新", m.left / 60, m.left % 60);
-            self.label(&timer, 552, 43, 122, 13, SOFT, 400, RIGHT);
-            self.label(&spaced(&m.confirm), 386, 84, 288, 40, GREEN, 700, LEFT);
-            self.box_at(387, 119, 289, 5, 2, 0x29423b, 0x29423b);
+            self.label(&timer, 552, 43, 122, 13, SUB, 400, RIGHT);
+            self.label(&spaced(&m.confirm), 386, 84, 288, 40, ACCENT, 700, LEFT);
+            self.box_at(387, 119, 289, 5, 2, PRESS, PRESS);
             let seconds = crate::CONFIRM_TTL_MS / 1000;
             let width = (289 * m.left.min(seconds) / seconds) as i32;
             if width > 1 {
-                self.box_at(387, 119, width, 5, 2, GREEN, GREEN);
+                self.box_at(387, 119, width, 5, 2, ACCENT, ACCENT);
             }
         } else {
-            self.label("设备归属", 387, 43, 268, 14, SOFT, 400, LEFT);
-            self.label("已完成绑定", 387, 83, 270, 25, GREEN, 700, LEFT);
-            self.label("无需再次输入动态确认码", 387, 120, 280, 13, SOFT, 400, LEFT);
+            self.label("设备归属", 387, 43, 268, 14, SUB, 400, LEFT);
+            self.label("已完成绑定", 387, 83, 270, 25, ACCENT, 700, LEFT);
+            self.label("无需再次输入动态确认码", 387, 120, 280, 13, SUB, 400, LEFT);
         }
         let stats = [
             ("运行模式", if m.lan { "局域网直连" } else { "云端中转" }.to_owned()),
@@ -300,8 +307,8 @@ impl Canvas {
         for (i, (key, value)) in stats.iter().enumerate() {
             let x = 24 + i as i32 * 171;
             self.box_at(x, 156, 159, 81, 10, CARD, LINE);
-            self.label(key, x + 16, 178, 130, 13, SOFT, 400, LEFT);
-            self.label(value, x + 16, 211, 133, 20, WHITE, 600, LEFT);
+            self.label(key, x + 16, 178, 130, 13, SUB, 400, LEFT);
+            self.label(value, x + 16, 211, 133, 20, TEXT, 600, LEFT);
         }
         self.box_at(24, 252, 672, 78, 11, CARD, LINE);
         let (title, guide) = if m.lan {
@@ -325,8 +332,8 @@ impl Canvas {
                 "打开快传小程序，选择「添加设备 → 云端添加」，输入上方两个码，再点「连接」。",
             )
         };
-        self.label(title, 44, 275, 628, 16, WHITE, 600, LEFT);
-        self.label(guide, 44, 305, 630, 14, SOFT, 400, LEFT);
+        self.label(title, 44, 275, 628, 16, TEXT, 600, LEFT);
+        self.label(guide, 44, 305, 630, 14, SUB, 400, LEFT);
     }
 
     fn list(&self, m: &Model, tab: i32, page: usize) {
@@ -343,7 +350,7 @@ impl Canvas {
                 },
             )
         };
-        self.label(title, 24, 31, 320, 17, WHITE, 600, LEFT);
+        self.label(title, 24, 31, 320, 17, TEXT, 600, LEFT);
         self.label(
             &format!(
                 "共 {n} 项    /    第 {} 页，共 {} 页",
@@ -354,13 +361,13 @@ impl Canvas {
             31,
             346,
             13,
-            SOFT,
+            SUB,
             400,
             RIGHT,
         );
         if n == 0 {
             self.box_at(24, 60, 672, 266, 12, CARD, LINE);
-            self.label(empty, 24, 193, 672, 16, SOFT, 400, CENTER);
+            self.label(empty, 24, 193, 672, 16, SUB, 400, CENTER);
         }
         for row in 0..PAGE_SIZE {
             let i = page * PAGE_SIZE + row;
@@ -376,16 +383,16 @@ impl Canvas {
                     y + 20,
                     29,
                     12,
-                    BLUE,
+                    INFO,
                     600,
                     LEFT,
                 );
-                self.label(&m.logs[i], 71, y + 20, 606, 13, WHITE, 400, LEFT);
+                self.label(&m.logs[i], 71, y + 20, 606, 13, TEXT, 400, LEFT);
             } else {
                 let (name, version, available) = &m.agents[i];
-                let color = if *available { GREEN } else { AMBER };
+                let color = if *available { ACCENT } else { WARN };
                 self.box_at(42, y + 16, 8, 8, 4, color, color);
-                self.label(name, 63, y + 20, 208, 15, WHITE, 600, LEFT);
+                self.label(name, 63, y + 20, 208, 15, TEXT, 600, LEFT);
                 self.label(
                     if version.is_empty() {
                         "版本未知"
@@ -396,7 +403,7 @@ impl Canvas {
                     y + 20,
                     313,
                     13,
-                    SOFT,
+                    SUB,
                     400,
                     LEFT,
                 );
@@ -424,13 +431,13 @@ impl Canvas {
             _ => return,
         };
         let (fill, edge, ink) = if state & 4 != 0 {
-            (BG, LINE, 0x596472)
+            (BG, LINE, DISABLED)
         } else if state & 1 != 0 {
-            (0x25463d, GREEN, WHITE)
+            (PRESS, PRESS, TEXT)
         } else if active {
-            (TINT, 0x255540, GREEN)
+            (ACCENT, ACCENT, ON_ACCENT)
         } else {
-            (BG, BG, SOFT)
+            (BG, BG, SUB)
         };
         self.box_at(0, 1, self.width, self.height - 2, 9, fill, edge);
         if matches!(id, OVERVIEW | AGENTS | LOGS) {
@@ -513,7 +520,7 @@ pub(super) unsafe fn paint(lp: isize, m: &Model, tab: i32, page: usize) {
         HEADER => canvas.sidebar(m),
         BODY if tab == OVERVIEW => canvas.overview(m),
         BODY => canvas.list(m, tab, page),
-        HINT => canvas.label(&m.hint, 0, 20, 512, 13, SOFT, 400, LEFT),
+        HINT => canvas.label(&m.hint, 0, 20, 512, 13, SUB, 400, LEFT),
         _ => canvas.button(id, item.state, id == tab),
     }
     let _copied = BitBlt(item.dc, r.l, r.t, w, h, dc, 0, 0, 0x00cc0020);
@@ -580,7 +587,7 @@ fn render_sample_dashboard() {
         SelectObject(dc, old);
         DeleteObject(bmp);
         DeleteDC(dc);
-        for color in [GREEN, WHITE, CARD, BG] {
+        for color in [ACCENT, TEXT, CARD, BG] {
             assert!(
                 result.iter().filter(|c| **c & 0xffffff == color).count() > 500,
                 "missing {color:x}"
