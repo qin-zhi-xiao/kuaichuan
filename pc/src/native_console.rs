@@ -13,7 +13,6 @@ pub struct Launcher {
     code: String,
     port: u16,
     agents: Arc<Mutex<Vec<super::AgentInfo>>>,
-    lan: bool,
     addr: String,
     opening: AtomicBool,
     restore: AtomicBool,
@@ -27,21 +26,15 @@ impl Launcher {
         code: String,
         port: u16,
         agents: Arc<Mutex<Vec<super::AgentInfo>>>,
-        lan: bool,
     ) -> Arc<Self> {
-        let addr = if lan {
-            super::local_ip()
-                .map(|ip| format!("{}:{}", ip, port))
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let addr = super::local_ip()
+            .map(|ip| format!("{}:{}", ip, port))
+            .unwrap_or_default();
         Arc::new(Self {
             windows,
             code,
             port,
             agents,
-            lan,
             addr,
             opening: AtomicBool::new(false),
             restore: AtomicBool::new(false),
@@ -192,11 +185,6 @@ fn template() -> Vec<u32> {
 struct Model {
     tab: i32,
     code: String,
-    confirm: String,
-    left: u64,
-    bound: bool,
-    polled: bool,
-    lan: bool,
     addr: String,
     elapsed: u64,
     device: String,
@@ -217,15 +205,7 @@ impl Model {
     }
 
     fn status(&self) -> &'static str {
-        if self.lan {
-            "局域网就绪"
-        } else if self.bound {
-            "设备已绑定"
-        } else if self.polled {
-            "等待绑定"
-        } else {
-            "正在确认"
-        }
+        "局域网就绪"
     }
 
     fn uptime(&self) -> String {
@@ -295,8 +275,6 @@ impl Dialog<'_> {
     }
 
     fn update(&self, hwnd: Hwnd) {
-        let (cc, left, bound) = super::confirm_state();
-        let polled = *super::POLLED.lock().unwrap_or_else(|e| e.into_inner());
         let app = self.launcher;
         let tab = self.tab.get();
         let agents = app
@@ -322,11 +300,6 @@ impl Dialog<'_> {
         let model = Model {
             tab,
             code: app.code.clone(),
-            confirm: if bound || !polled { String::new() } else { cc },
-            left,
-            bound,
-            polled,
-            lan: app.lan,
             addr: app.addr.clone(),
             device: super::hostname(),
             port: app.port,
@@ -357,19 +330,11 @@ impl Dialog<'_> {
                 .collect::<Vec<_>>()
                 .join("、"),
             LOGS => format!("运行日志，共 {} 条", model.logs.len()),
-            _ if model.lan => format!(
+            _ => format!(
                 "配对码 {}，{}，局域网地址 {}，运行时间 {}，本机端口 {}",
                 model.code,
                 model.status(),
                 model.addr,
-                model.uptime(),
-                model.port
-            ),
-            _ => format!(
-                "配对码 {}，{}，动态确认码 {}，运行时间 {}，本机端口 {}",
-                model.code,
-                model.status(),
-                model.confirm,
                 model.uptime(),
                 model.port
             ),
@@ -487,7 +452,7 @@ unsafe extern "system" fn procedure(hwnd: Hwnd, msg: u32, wp: usize, lp: isize) 
                 procedure(hwnd, COMMAND, LOGS as usize, 0);
                 valid &= read(BODY).contains("运行日志");
                 procedure(hwnd, COMMAND, OVERVIEW as usize, 0);
-                valid &= read(BODY).contains("动态确认码") && read(BODY).contains("本机端口");
+                valid &= read(BODY).contains("局域网地址") && read(BODY).contains("本机端口");
                 valid &= IsWindowVisible(hwnd) != 0;
                 app.verified.store(valid, Ordering::Release);
                 return procedure(hwnd, CLOSE, 0, 0);
@@ -524,11 +489,6 @@ impl Model {
         Self {
             tab: OVERVIEW,
             code: "123456".into(),
-            confirm: "654321".into(),
-            left: 426,
-            bound: false,
-            polled: true,
-            lan: false,
             addr: "192.168.1.18:8765".into(),
             elapsed: 2584,
             device: "DESKTOP-DEMO".into(),
@@ -552,7 +512,6 @@ mod tests {
             "TEST".into(),
             8765,
             Arc::new(Mutex::new(Vec::new())),
-            false,
         )
     }
 

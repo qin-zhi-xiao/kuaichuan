@@ -238,7 +238,6 @@ Page({
     drawerOpen: false,
     pickerOpen: false,
     modeLabel: '',
-    pushQuota: 0,
     busySec: 0,
     busyText: '对方正在输入…',
     anchor: 'end',
@@ -334,7 +333,6 @@ Page({
     work.markRead(this._space, this.data.currentId);
     this.loadAgents();
     this.refreshMode();
-    this.refreshPush();
     this.loadCtrl();
     this.startOnlineWatch();
     if (this.data.ptyOn) this.setData({ptyHint:'事件流已暂停，未收到结果的任务请核实'});
@@ -537,47 +535,10 @@ Page({
     });
   },
 
-  // ---- 跑完叫我 ----
-  // 小程序订阅消息在教育体验版不可用（云端实测 -501001），
-  // 所以这里是「预约一次提醒」，由云函数通过 webhook 推出来。
-  tapBell: function () {
-    var self = this;
-    wx.showModal({
-      title: '跑完叫我',
-      content: '预约一次提醒：agent 回话时通过推送通道通知你，微信里能收到。每次预约提醒一次。',
-      confirmText: '预约',
-      success: function (res) {
-        if (!res.confirm) return;
-        relay.pushGrant().then(function (r) {
-          var q = (r && r.quota) || 0;
-          self.setData({ pushQuota: q });
-          if (r && r.templateReady === false) {
-            wx.showModal({
-              title: '通知通道没配',
-              content: '云端还没填 PUSH_CHANNEL / PUSH_KEY（Server酱或 PushPlus 的 key），所以现在发不出来。额度已经记下了，配好就能用。',
-              showCancel: false
-            });
-            return;
-          }
-          wx.showToast({ title: '已预约，剩 ' + q + ' 次', icon: 'success' });
-        }).catch(function (e) {
-          wx.showToast({ title: '预约失败', icon: 'none' });
-        });
-      }
-    });
-  },
-
-  refreshPush: function () {
-    var self = this;
-    relay.pushStatus().then(function (r) {
-      self.setData({ pushQuota: (r && r.quota) || 0 });
-    }).catch(function () {});
-  },
   refreshMode: function () {
     var self = this;
-    var net = require('../../utils/net.js');
     net.pick().then(function (mode) {
-      self.setData({ modeLabel: mode === 'lan' ? '局域网直连' : '云端中转' });
+      self.setData({ modeLabel: mode === 'lan' ? '局域网直连' : '未连接' });
     });
   },
 
@@ -610,58 +571,30 @@ Page({
       return { list: keep, skipped: all.length - keep.length };
     }
 
-    // 局域网优先：/agents 直接问电脑，不依赖云端有没有这台设备。
-    // （以前这里只看云端 devices 列表，局域网点进来就一直是「未连接到电脑」）
-    function useLan() {
-      net.lanRequest('/agents', 'GET').then(function (r) {
-        if (!r || !r.ok || !r.agents) throw new Error('本机没报智能体');
-        var u = usable(r.agents);
+    // 直接问局域网里的电脑端要智能体清单；连不上就按本地绑定痕迹显示离线
+    function offline() {
+      link.check(true).then(function (st) {
         self.setData({
-          agents: u.list,
-          skippedAgents: u.skipped,
-          online: true,
-          bound: true,
-          deviceName: net.getLanHost()
+          online: false,
+          bound: !!st.bound || !!self.data.bound,
+          deviceName: st.name || self.data.deviceName || (st.bound ? link.savedName() : '')
         });
-        self.refreshMode();
-      }).catch(function () { useCloud(); });
+      }).catch(function () {});
     }
 
-    function useCloud() {
-      relay.listDevices().then(function (list) {
-        // 只认当前绑定的那台设备 —— 以前「列表里随便拿第一台」会把别人的
-        // 智能体列出来，还把在线状态点亮，这是首页/终端状态打架的源头之一。
-        var hit = link.findDevice(list, code);
-        if (hit) link.rememberName(hit.name || hit.deviceCode);
-        self.setData({
-          agents: usable(hit && hit.agents).list,
-          bound: !!hit,
-          deviceName: hit ? (hit.name || hit.deviceCode) : (link.localBound(code) ? link.savedName() : '')
-        });
-        link.check(true, list).then(function (st) {
-          self.setData({
-            online: !!st.online,
-            bound: !!st.bound || !!self.data.bound,
-            deviceName: st.name || self.data.deviceName
-          });
-        }).catch(function () {});
-        // 顺手自动发现局域网，通了就切直连，不用用户配
-        net.autoDiscover(list).then(function () { self.refreshMode(); }).catch(function () {});
-      }).catch(function () {
-        // 云端拉不到列表（没网/没令牌）时仍要认出「有绑定但离线」，
-        // 否则界面只会含糊地显示「未连接」
-        link.check(true).then(function (st) {
-          self.setData({
-            online: !!st.online,
-            bound: !!st.bound,
-            deviceName: st.name || self.data.deviceName || (st.bound ? link.savedName() : '')
-          });
-        }).catch(function () {});
+    if (!net.getLanHost()) { offline(); return; }
+    net.lanRequest('/agents', 'GET').then(function (r) {
+      if (!r || !r.ok || !r.agents) throw new Error('本机没报智能体');
+      var u = usable(r.agents);
+      self.setData({
+        agents: u.list,
+        skippedAgents: u.skipped,
+        online: true,
+        bound: true,
+        deviceName: net.getLanHost()
       });
-    }
-
-    if (net.getLanHost()) useLan();
-    else useCloud();
+      self.refreshMode();
+    }).catch(function () { offline(); });
   },
 
   // ---- 会话 ----
@@ -1059,45 +992,20 @@ Page({
       return;
     }
 
-    // 自动分流：同一局域网走本地直连，否则走云端中转
+    // 局域网直连：一次请求就拿到答案
     var exe = (this.exeMap && this.exeMap[this.data.currentAgent]) || this.data.currentAgent;
     return relay.agentAsk(this.data.currentAgent, exe, text).then(function (r) {
       if (!r || !r.ok) {
         self.fillReply(job, '发送失败：' + ((r && r.error) || '未知错误'), 'failed');
         return;
       }
-      if (!self._hidden && self.data.currentId === job.chat) self.setData({ modeLabel: r.mode === 'lan' ? '局域网直连' : '云端中转' });
-      if (r.mode === 'lan') {
-        // 本地一次就拿到答案，不用轮询
-        self.fillReply(job, r.reply || '（没有输出）', 'done');
-      } else if (r.id) self.pollAgent(r.id, job);
-      else self.fillReply(job, '没有收到任务编号', 'unknown');
+      if (!self._hidden && self.data.currentId === job.chat) self.setData({ modeLabel: '局域网直连' });
+      self.fillReply(job, r.reply || '（没有输出）', 'done');
     }).catch(function (err) {
       var reason = (err && err.message) || '未知错误';
       var uncertain = /超时|timeout|断开|网络|request:fail/i.test(reason);
       self.fillReply(job, (uncertain ? '结果待核实：' : '发送失败：') + reason, uncertain ? 'unknown' : 'failed');
     });
-  },
-
-  pollAgent: function (id, job) {
-    var self = this;
-    var until = Date.now() + 180000;
-    function poll() {
-      if (job.space !== work.space() || Date.now() >= until) {
-        return self.fillReply(job, '未收到结果，请核实电脑端状态', 'unknown');
-      }
-      relay.agentResult(id).then(function (r) {
-        var doc = (r && r.doc) || {};
-        if (doc.status === 'done') {
-          self.fillReply(job, (doc.reply || '').trim() || '（没有输出）', 'done');
-        } else if (doc.status === 'error' || doc.status === 'failed') {
-          self.fillReply(job, doc.error || '任务失败', 'failed');
-        } else if (doc.status === 'timeout') {
-          self.fillReply(job, '等待超时，请核实电脑端状态', 'unknown');
-        } else setTimeout(poll, 500);
-      }, function () { setTimeout(poll, 1500); });
-    }
-    setTimeout(poll, 500);
   },
 
   // 跑起来的时候显示已耗时，让人知道它没死

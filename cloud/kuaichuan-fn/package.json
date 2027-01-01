@@ -1,8 +1,0 @@
-{
-  "name": "kuaichuan-fn",
-  "version": "1.6.0-rc.11",
-  "main": "index.js",
-  "dependencies": {
-    "wx-server-sdk": "~2.6.3"
-  }
-}

@@ -35,17 +35,6 @@ try {
 } finally {
     $miniArchive.Dispose()
 }
-$relayRoot = Join-Path $projectRoot 'cloud\kuaichuan-relay'
-$relayFiles = @('index.js','bindings.js','bindings.sql','package.json','package-lock.json','Dockerfile')
-Compress-Archive -LiteralPath ($relayFiles | ForEach-Object { Join-Path $relayRoot $_ }) -DestinationPath (Join-Path $outputRoot 'relay.zip')
-# 云托管版：同样源码 + cloudbaserc.json，避免部署时缺建表脚本/环境配置
-$managedRoot = Join-Path $outputRoot 'relay-managed'
-New-Item -ItemType Directory -Path $managedRoot | Out-Null
-Copy-Item -LiteralPath ($relayFiles | ForEach-Object { Join-Path $relayRoot $_ }) -Destination $managedRoot
-Copy-Item -LiteralPath (Join-Path $relayRoot 'cloudbaserc.json') -Destination $managedRoot
-Compress-Archive -LiteralPath (Get-ChildItem -LiteralPath $managedRoot -File | ForEach-Object { $_.FullName }) -DestinationPath (Join-Path $outputRoot 'relay-managed.zip')
-$fnRoot = Join-Path $projectRoot 'cloud\kuaichuan-fn'
-Compress-Archive -LiteralPath (Join-Path $fnRoot 'index.js'),(Join-Path $fnRoot 'package.json') -DestinationPath (Join-Path $outputRoot 'legacy-cloud-function.zip')
 $expected = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
 $actual = (Get-FileHash -LiteralPath (Join-Path $desktopRoot 'kuaichuan.exe') -Algorithm SHA256).Hash
 if ($actual -ne $expected) { throw 'Executable copy hash mismatch' }

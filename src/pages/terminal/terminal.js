@@ -1,5 +1,4 @@
 var net = require('../../utils/net.js');
-var relay = require('../../utils/relay.js');
 var link = require('../../utils/link.js');
 
 // 真终端：直连电脑端 exe 的 ConPTY。
@@ -173,8 +172,7 @@ Page({
   },
 
   // ---------------- 连接 ----------------
-  // 走全应用统一的链路判定：局域网不通就回退云端，不再因为「填了地址但连不上」
-  // 就直接判死刑。以前首页看云端列表说在线、这里看地址在就直连，两套标准打架。
+  // 走全应用统一的链路判定：只走局域网直连。
   connect: function () {
     var self = this;
     this.closeStream();
@@ -184,18 +182,11 @@ Page({
     link.check(true).then(function (st) {
       if (!self.alive || self.epoch !== epoch) return;
       if (!st.online) {
-        self.cloudMode = false;
         var off = st.bound ? ((st.name || '已绑定电脑') + ' · 离线') : '未连接';
         self.setData({ conn: 'down', note: st.reason || '连不上电脑', offLabel: off });
         return;
       }
-      if (st.mode === 'lan') {
-        self.cloudMode = false;
-        self.connectLan();
-        return;
-      }
-      self.cloudMode = true;
-      self.connectCloud();
+      self.connectLan();
     }).catch(function (e) {
       if (!self.alive || self.epoch !== epoch) return;
       self.setData({ conn: 'down', note: '判定失败：' + ((e && e.message) || e) });
@@ -216,54 +207,8 @@ Page({
       self.showRunning(d);
     }).catch(function (e) {
       if (!self.alive || self.epoch !== epoch) return;
-      // 判定说局域网在线、真连却失败（防火墙、exe 重启），回落云端再试一次
-      if (relay.cloudToken && relay.cloudToken()) {
-        self.cloudMode = true;
-        self.setData({ note: '直连失败，已切云端中转' });
-        self.connectCloud();
-        return;
-      }
       self.setData({ conn: 'down', note: '连不上电脑：' + ((e && e.message) || e) });
     });
-  },
-
-  // ---------------- 云端终端（中继轮询） ----------------
-  connectCloud: function () {
-    var self = this;
-    var epoch = this.epoch;
-    this.cloudBuf = '';
-    this.cloudSeq = 0;
-    this.setData({ conn: 'connecting', note: '云端中继' });
-    var tick = function () {
-      if (!self.alive || !self.cloudMode || self.epoch !== epoch) return;
-      relay.call('term_read', { deviceCode: relay.getDeviceCode(), sid: self.data.sid, from: self.cloudSeq }).then(function (r) {
-        if (!self.alive || self.epoch !== epoch) return;
-        if (r.sessionProtocol !== 1) throw new Error('请先升级云端中继以支持独立终端');
-        var txt = (r && r.text) || '';
-        if (txt) {
-          self.cloudSeq = (r && r.seq) || self.cloudSeq;
-          self.paintCloud(txt);
-        }
-        self.showRunning(r);
-        self.timer = setTimeout(tick, 300);
-      }).catch(function (e) {
-        if (!self.alive || self.epoch !== epoch) return;
-        self.setData({ conn: 'down', note: '云端读不到：' + ((e && e.message) || e) });
-        self.timer = setTimeout(tick, 1500);
-      });
-    };
-    relay.termOperation('open', this.data.sid).then(function () {
-      if (self.alive && self.epoch === epoch) tick();
-    }).catch(function (e) {
-      if (self.alive && self.epoch === epoch) self.setData({ conn: 'down', note: e.message || '终端启动失败' });
-    });
-  },
-
-  // 云端推的也是整屏快照（term_push 里就是 take_if_dirty 的结果），
-  // 所以直接替换、不要往上叠 —— 叠了画面会一屏一屏往下重复。
-  paintCloud: function (txt) {
-    this.cloudBuf = String(txt);
-    this.paint(this.cloudBuf);
   },
 
   reconnect: function () {
@@ -277,11 +222,10 @@ Page({
       content: '当前窗口中运行的程序会结束，其他终端不受影响。',
       success: function (r) {
         if (!r.confirm) return;
-        var work = self.cloudMode ? relay.termOperation('restart', self.data.sid) :
-          net.lanRequest('/session_restart', 'POST', { sid: self.data.sid });
-        work.then(function () { if (self.alive) self.reconnect(); }).catch(function (e) {
-          if (self.alive) self.setData({ note: '重启失败：' + e.message });
-        });
+        net.lanRequest('/session_restart', 'POST', { sid: self.data.sid })
+          .then(function () { if (self.alive) self.reconnect(); }).catch(function (e) {
+            if (self.alive) self.setData({ note: '重启失败：' + e.message });
+          });
       }
     });
   },
@@ -465,9 +409,6 @@ Page({
   },
 
   write: function (text) {
-    if (this.cloudMode) {
-      return relay.termOperation('input', this.data.sid, { data: text });
-    }
     return net.lanRequest('/input', 'POST', { text: text, sid: this.data.sid });
   }
 });

@@ -38,10 +38,6 @@
       </view>
       <text class="topbar-sub">{{online ? deviceName : (bound ? (deviceName || '已绑定电脑') + ' · 离线' : '未连接')}}{{modeLabel ? ' · ' + modeLabel : ''}}</text>
     </view>
-    <view class="bell {{pushQuota > 0 ? 'bell-on' : ''}}" bindtap="tapBell">
-      <text style="font-size:30rpx">{{pushQuota > 0 ? '🔔' : '🔕'}}</text>
-      <text class="bell-num" wx:if="{{pushQuota > 0}}">{{pushQuota}}</text>
-    </view>
     <text class="topbar-pick {{ptyOn ? 'pick-on' : ''}}" bindtap="togglePty">{{ptyOn ? '退出终端' : '接管屏幕'}}</text>
     <text class="topbar-pick" bindtap="openPicker">切换</text>
   </view>

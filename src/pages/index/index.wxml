@@ -19,7 +19,7 @@
   </view>
 </view>
 
-<!-- 添加设备：先选通道，再填参数 -->
+<!-- 添加设备：同一 Wi-Fi 下直连电脑 -->
 <view class="page" wx:elif="{{stage === 'add'}}">
   <view class="inner">
   <view class="stack">
@@ -28,76 +28,31 @@
     </view>
 
     <view class="title-lg">添加设备</view>
+    <view class="sub" style="text-align:center;margin-top:var(--sp-3)">
+      填写电脑地址（局域网 IP:端口或 [IPv6]:端口）和电脑控制台上的配对码
+    </view>
 
-    <block wx:if="{{!addMode}}">
-      <view class="sub" style="text-align:center;margin-top:var(--sp-3)">选一种方式连上电脑</view>
+    <input class="input" style="margin-top:var(--sp-5)" placeholder="例如 192.168.1.10:8765"
+           placeholder-class="input-ph" value="{{lanHost}}" disabled="{{lanTesting}}" bindinput="onLanHost"/>
 
-      <view class="box box-press pick-card" style="margin-top:var(--sp-5)" bindtap="pickAddCloud">
-        <view class="title-md">云端添加</view>
-        <view class="sub" style="margin-top:var(--sp-2)">首次配对选这里。输入电脑端「设备概览」里的两个码</view>
-      </view>
+    <input class="input code-input" style="margin-top:var(--sp-3)" placeholder="配对码"
+           placeholder-class="input-ph" value="{{lanToken}}" disabled="{{lanTesting}}" bindinput="onLanToken" maxlength="32"/>
 
-      <view class="box box-press pick-card" style="margin-top:var(--sp-3)" bindtap="pickAddLan">
-        <view class="title-md">局域网直连</view>
-        <view class="sub" style="margin-top:var(--sp-2)">同一 Wi-Fi 下，填写电脑地址和配对码直连</view>
-      </view>
-    </block>
+    <view class="btn-primary" style="margin-top:var(--sp-5)" bindtap="testLan">
+      {{lanTesting ? '正在连接…' : '连接'}}
+    </view>
 
-    <block wx:elif="{{addMode === 'lan'}}">
-      <view class="sub" style="text-align:center;margin-top:var(--sp-3)">
-        填写电脑地址（局域网 IP:端口、隧道域名或 IPv6）和「设备概览」里的配对码
-      </view>
-
-      <input class="input" style="margin-top:var(--sp-5)" placeholder="例如 192.168.1.10:8765 或 https://xxx.hwtunnel.com"
-             placeholder-class="input-ph" value="{{lanHost}}" disabled="{{lanTesting}}" bindinput="onLanHost"/>
-
-      <input class="input code-input" style="margin-top:var(--sp-3)" placeholder="配对码"
-             placeholder-class="input-ph" value="{{lanToken}}" disabled="{{lanTesting}}" bindinput="onLanToken" maxlength="12"/>
-
-      <view class="btn-primary" style="margin-top:var(--sp-5)" bindtap="testLan">
-        {{lanTesting ? '正在连接…' : '连接'}}
-      </view>
-
-      <view class="sub" style="text-align:center;margin-top:var(--sp-3);font-size:var(--fs-sm)">{{hint}}</view>
-      <view wx:if="{{!lanOnly}}" class="btn-ghost" style="margin-top:var(--sp-3)" bindtap="pickAddCloud">改用云端添加</view>
-      <view wx:else class="btn-ghost" style="margin-top:var(--sp-3)" bindtap="leaveLanOnly">返回登录，使用云端添加</view>
-    </block>
-
-    <block wx:else>
-      <view class="sub" style="text-align:center;margin-top:var(--sp-3)">
-        在电脑上打开 kuaichuan.exe，按「设备概览」中的顺序填写两个码
-      </view>
-
-      <input class="input code-input" style="margin-top:var(--sp-5)" placeholder="配对码"
-             placeholder-class="input-ph" value="{{code}}" disabled="{{testing}}" bindinput="onCode" maxlength="12"/>
-
-      <input class="input code-input" style="margin-top:var(--sp-3)" placeholder="6 位确认码"
-             placeholder-class="input-ph" value="{{confirmCode}}" disabled="{{testing}}" bindinput="onConfirmCode" type="number" maxlength="6"/>
-
-      <view class="btn-primary" style="margin-top:var(--sp-5)" bindtap="testConnection">
-        {{testing ? '正在连接…' : '连接'}}
-      </view>
-
-      <view class="sub" style="text-align:center;margin-top:var(--sp-3);font-size:var(--fs-sm)">{{hint}}</view>
-      <view class="btn-ghost" style="margin-top:var(--sp-3)" bindtap="pickAddLan">改用局域网直连</view>
-    </block>
+    <view class="sub" style="text-align:center;margin-top:var(--sp-3);font-size:var(--fs-sm)">{{hint}}</view>
   </view>
   </view>
 </view>
-<!-- 第二段：配置连接（还没连过任何电脑时） -->
+<!-- 第二段：配置连接（还没连上电脑时） -->
 <view class="page" wx:elif="{{stage === 'setup'}}">
   <view class="inner top">
   <view class="stack">
-    <view class="row" style="justify-content:flex-end;align-items:center;margin-bottom:var(--sp-1)">
-      <text wx:if="{{signedOut}}" style="font-size:var(--fs-xs);color:var(--c-danger);margin-right:var(--sp-2)">未登录</text>
-      <text wx:elif="{{userLabel}}" style="font-size:var(--fs-xs);color:var(--c-text-4);margin-right:var(--sp-2)">{{userLabel}}</text>
-      <text wx:else style="font-size:var(--fs-xs);color:var(--c-text-4);margin-right:var(--sp-2)">{{userName}}</text>
-      <view class="avatar-sm" bindtap="goAccount" bindlongpress="devReset">{{userInitials}}</view>
-    </view>
-
     <view class="title-lg">配置连接</view>
     <view class="sub" style="text-align:center;margin-top:var(--sp-3)" wx:if="{{!myDevices.length && !chosenCode && !hint}}">
-      还没有配置过电脑。在电脑上运行 kuaichuan.exe，然后点下面的「添加设备」。
+      还没有配置过电脑。在电脑上运行 kuaichuan.exe，然后点下面的「添加设备」，填地址与配对码。
     </view>
 
     <view class="box box-press" wx:for="{{myDevices}}" wx:key="deviceCode"
@@ -106,9 +61,9 @@
       <view class="row">
         <view class="dev-line">
           <text class="dot {{item.online ? 'dot-on' : 'dot-off'}}"></text>
-          <text class="mono dev-line-name">{{item.name || '未命名电脑'}}</text>
+          <text class="mono dev-line-name">{{item.name || '这台电脑'}}</text>
         </view>
-        <text class="sub" style="font-size:var(--fs-xs);flex-shrink:0">{{item.pending ? '检测中…' : (item.uncertain ? '待核实' : (item.online ? '在线' : '离线'))}}</text>
+        <text class="sub" style="font-size:var(--fs-xs);flex-shrink:0">{{item.online ? '在线' : '离线'}}</text>
       </view>
       <view class="sub mono dev-line-code">{{item.deviceCode}}</view>
     </view>
@@ -130,7 +85,7 @@
     </view>
 
 
-    <!-- 已发现的局域网设备：点它直接进这台电脑 -->
+    <!-- 已核验过的局域网设备：点它直接进这台电脑 -->
     <view class="box box-press" wx:if="{{lanOk}}" style="margin-top:var(--sp-5)" bindtap="enterLanDevice">
       <view class="row">
         <text class="mono" style="font-size:var(--fs-md)">这台电脑</text>
@@ -140,8 +95,6 @@
     </view>
     <view class="row" style="margin-top:var(--sp-3)">
       <view class="btn-ghost" style="flex:1" bindtap="refresh">刷新</view>
-      <view style="width:16rpx"></view>
-      <view wx:if="{{false}}" class="btn-ghost" style="flex:1" bindtap="toggleMock">{{mock ? '关闭模拟' : '先用模拟'}}</view>
     </view>
     <view class="sub" style="text-align:center;margin-top:var(--sp-5);font-size:var(--fs-sm)">{{hint}}</view>
     <view class="sub" style="text-align:center;margin-top:var(--sp-1);font-size:var(--fs-xs);color:var(--c-text-5)">build {{build}}</view>
@@ -154,8 +107,8 @@
   <view class="tabwrap"><kctabs active="status" /></view>
   <view class="inner top">
 
-    <!-- 已连上的电脑：主视觉。点它展开「走哪条路」 -->
-    <view class="dev-main" bindtap="toggleDev">
+    <!-- 已连上的电脑：主视觉 -->
+    <view class="dev-main">
       <view class="row">
         <text class="dot {{online ? 'dot-on' : 'dot-off'}}"></text>
         <text class="dev-name">{{connectedName || '这台电脑'}}</text>
@@ -165,30 +118,9 @@
         <text class="sub mono" style="font-size:var(--fs-sm)">{{chosenCode || code}}</text>
         <text class="sub" style="font-size:var(--fs-sm)">{{routeLabel}}</text>
       </view>
+      <view class="sub mono" wx:if="{{lanHost}}" style="margin-top:var(--sp-1);font-size:var(--fs-xs)">{{lanHost}}</view>
     </view>
     <view wx:if="{{hint}}" class="sub" style="margin-top:var(--sp-3)" bindtap="refresh">{{hint}} · 点此刷新</view>
-
-    <!-- 展开：选直连还是中转 -->
-    <view class="route-panel" wx:if="{{devOpen}}">
-      <view class="route-item {{route === 'lan' ? 'on' : ''}} {{lanOk ? '' : 'off'}}"
-            bindtap="pickLan">
-        <view class="row">
-          <text class="route-name">局域网直连</text>
-          <text class="sub">{{lanOk ? '可用' : '不在同一网段'}}</text>
-        </view>
-        <view class="sub" style="margin-top:var(--sp-1);font-size:var(--fs-xs)">
-          {{lanOk ? lanHost : '请确认手机和电脑连接同一 Wi-Fi'}}
-        </view>
-      </view>
-
-      <view wx:if="{{!lanOnly}}" class="route-item {{route === 'cloud' ? 'on' : ''}}" bindtap="pickCloud">
-        <view class="row">
-          <text class="route-name">云端中转</text>
-          <text class="sub">任何网络</text>
-        </view>
-        <view class="sub" style="margin-top:var(--sp-1);font-size:var(--fs-xs)">手机和电脑均需联网，首次连接可能稍慢</view>
-      </view>
-    </view>
 
     <view class="box box-press" bindtap="openTasks" style="margin-top:var(--sp-4)">
       <view class="row">
@@ -211,7 +143,7 @@
       </view>
     </view>
     <view class="sub" wx:if="{{sessions.length === 0}}" style="margin-top:var(--sp-1)">
-      还没有窗口。点右上角的「+」新建一个。
+      还没有窗口。点下面的「新建窗口」开一个。
     </view>
 
     <!-- 新建窗口：终端 / 智能体在同一个选择页里选，设备页只留这一个入口 -->

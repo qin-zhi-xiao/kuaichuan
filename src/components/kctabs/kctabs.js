@@ -67,11 +67,7 @@ Component({
       var closing = Promise.resolve();
       if (gone.type === 'terminal' && id !== 'main') {
         var net = require('../../utils/net.js');
-        var relay = require('../../utils/relay.js');
-        closing = net.pick().then(function (mode) {
-          if (mode === 'lan') return net.lanRequest('/session_close', 'POST', { sid: id });
-          return relay.termOperation('close', id);
-        });
+        closing = net.lanRequest('/session_close', 'POST', { sid: id });
       }
       this.closing = true;
       return closing.then(function () {

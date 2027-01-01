@@ -72,8 +72,7 @@ for (const page of Array.isArray(pages) ? pages : []) {
   }
 }
 const build = /(?:^|\s)build:\s*['"]([\d.]+)['"]/.exec(fs.readFileSync(path.join(SRC,'pages/index/index.js'),'utf8'))?.[1];
-const account = /(?:^|\s)version:\s*['"]([\d.]+)['"]/.exec(fs.readFileSync(path.join(SRC,'pages/account/account.js'),'utf8'))?.[1];
-if (!build || build !== account) fail('首页与账号页版本不一致');
+if (!build) fail('首页缺少 build 标记');
 
 if (missing.length) {
   ok = false;

@@ -1,8 +1,5 @@
-// 快传 · 通道选择器
-// 每次请求先探测本地 exe 是否可达：
-//   - 可达  → 走局域网直连（快，不花钱，不看云端余额）
-//   - 不可达 → 回退云函数中转（异地可用）
-// 探测结果缓存一小段时间，避免每条消息都多打一次请求。
+// 快传 · 局域网通道
+// 所有请求都发到电脑上的 kuaichuan.exe：先探测能否连上，再带配对码读写。
 
 var KEYS = { lanHost: 'kc_lan_host', lanToken: 'kc_lan_token', lastMode: 'kc_last_mode' };
 
@@ -35,12 +32,12 @@ function lanBase() {
   return 'http://' + h.replace(/\/+$/, '');
 }
 
-// ---- 当前模式 ----
+// ---- 当前状态 ----
 function currentMode() {
-  return lanOk() ? 'lan' : 'cloud';
+  return lanOk() ? 'lan' : '';
 }
 function modeLabel() {
-  return lanOk() ? '局域网直连' : '云端中转';
+  return lanOk() ? '局域网直连' : '未连接';
 }
 function onChange(fn) {
   if (typeof fn === 'function') listeners.push(fn);
@@ -96,19 +93,20 @@ function probeLan() {
   return checkSavedLan().then(function () { return true; }, function () { return false; });
 }
 
-// 带缓存的探测；force=true 时强制重探
+// 带缓存的探测；force=true 时强制重探。返回 'lan' 或 ''
 function pick(force) {
   var base = lanBase();
-  if (!base) return Promise.resolve('cloud');
+  if (!base) return Promise.resolve('');
   if (!force && Date.now() - lanCache.at < LAN_TTL) {
     return Promise.resolve(currentMode());
   }
-  return probeLan().then(function (ok) { return ok ? 'lan' : 'cloud'; });
+  return probeLan().then(function (ok) { return ok ? 'lan' : ''; });
 }
 
 // ---- 本地请求 ----
 function lanRequest(path, method, data) {
   var base = lanBase();
+  if (!base) return Promise.reject(new Error('还没连接电脑，请先填写电脑地址和配对码'));
   return new Promise(function (resolve, reject) {
     wx.request({
       url: base + path,
@@ -124,17 +122,13 @@ function lanRequest(path, method, data) {
         if (res.statusCode === 200 && d) resolve(d);
         else reject(new Error((d && d.error) || ('本地请求失败 ' + res.statusCode)));
       },
-      fail: function (e) { reject(new Error('本地连接断开')); }
+      fail: function () { reject(new Error('本地连接断开')); }
     });
   });
 }
 
-
 // ---- 持续探测 ----
-// 只靠「用户展开卡片的瞬间探一次」会漏掉两种情况：
-//   1. 展开时没连上，后来连上了，用户选不了局域网
-//   2. 已经进入终端了，WiFi 断了，界面还以为是直连
-// 所以后台按固定间隔探一次，状态变化通过 onChange 广播。
+// 后台按固定间隔探一次，状态变化通过 onChange 广播。
 var watchTimer = null;
 var WATCH_MS = 5000;
 
@@ -161,7 +155,7 @@ function isDesktop(res) {
   return !!(res && res.statusCode === 200 && res.data && res.data.ok === true && res.data.app === 'kuaichuan');
 }
 
-// 电脑地址规范化：支持局域网 IPv4:端口、域名[:端口]（内网穿透/隧道）、[IPv6]:端口，
+// 电脑地址规范化：支持局域网 IPv4:端口、域名[:端口]（隧道）、[IPv6]:端口，
 // 以及显式 http/https（隧道默认是 https）。返回 { base, address }，非法返回 null。
 function parseLanAddress(host) {
   var raw = String(host || '').trim();
@@ -217,10 +211,10 @@ function verifyLan(host, token, current) {
           if (res.statusCode === 200 && res.data && res.data.ok === true) {
             resolve({ address: address, name: res.data.host || address });
           } else if (res.statusCode === 401) {
-            reject(new Error('设备配对码不正确，请勿填写动态确认码'));
+            reject(new Error('设备配对码不正确，请核对电脑控制台上的配对码'));
           } else if (res.statusCode === 403) {
-            reject(new Error('电脑端尚未确认绑定，请稍候或先用「云端添加」配对'));
-          } else { reject(new Error('电脑端未确认连接，请稍后重试')); }
+            reject(new Error('电脑端拒绝了这次连接，请检查电脑端状态'));
+          } else { reject(new Error('电脑端没有响应，请稍后重试')); }
         },
         fail: function () { reject(new Error('电脑端暂时没有响应，请检查网络')); }
       });
@@ -228,8 +222,6 @@ function verifyLan(host, token, current) {
   });
 }
 
-// ---- 自动发现 ----
-// 只检查当前已绑定电脑自己上报的地址。
 var PROBE_TIMEOUT = 900;
 
 function probeOne(base) {
@@ -252,32 +244,6 @@ function probeOne(base) {
   });
 }
 
-// devices: 云端返回的设备列表（含 lanIp / lanPort / deviceCode）
-// 返回 Promise<string>：配上的地址，没配上返回 ''
-function autoDiscover(devices, active) {
-  var generation = lanGeneration;
-  var code = wx.getStorageSync('kc_device_code');
-  var session = wx.getStorageSync('kc_cloud_token');
-  function current() {
-    return generation === lanGeneration && code === wx.getStorageSync('kc_device_code') &&
-      session === wx.getStorageSync('kc_cloud_token') && (!active || active());
-  }
-  if (!code || !current()) return Promise.resolve('');
-  for (var i = 0; i < (devices || []).length; i++) {
-    var d = devices[i];
-    if (!d || d.deviceCode !== code || d.mine !== true || !d.lanIp || !d.lanPort) continue;
-    var address = d.lanIp + ':' + d.lanPort;
-    if (lanBase() === 'http://' + address && getLanToken() === code) {
-      return probeLan().then(function (ok) { return ok && current() ? lanBase() : ''; });
-    }
-    return verifyLan(address, code, current).then(function (device) {
-      if (!current()) return '';
-      saveVerifiedLan(device, code);
-      return lanBase();
-    }, function () { return ''; });
-  }
-  return Promise.resolve('');
-}
 module.exports = {
   getLanHost: getLanHost,
   setLanHost: setLanHost,
@@ -294,7 +260,6 @@ module.exports = {
   modeLabel: modeLabel,
   onChange: onChange,
   lanRequest: lanRequest,
-  autoDiscover: autoDiscover,
   lanOk: lanOk,
   startLanWatch: startLanWatch,
   stopLanWatch: stopLanWatch

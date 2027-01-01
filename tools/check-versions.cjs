@@ -20,18 +20,6 @@ const has = (file, needle) => read(...file.split('/')).includes(needle);
 
 console.log('单一事实来源: pc/Cargo.toml = ' + version + '\n');
 
-// --- 1. 版本号声明 ---
-const pkgs = [
-  ['cloud/kuaichuan-fn/package.json', (j) => j.version],
-  ['cloud/kuaichuan-relay/package.json', (j) => j.version],
-  ['cloud/kuaichuan-relay/package-lock.json', (j) => j.version],
-  ['cloud/kuaichuan-relay/package-lock.json', (j) => j.packages?.['']?.version],
-];
-for (const [f, get] of pkgs) {
-  const v = get(json(...f.split('/')));
-  check('版本 ' + f + (get.length > 1 ? '' : ''), v === version, v === version ? 'ok' : `实际 ${v}`);
-}
-
 // --- 2. 文档里的"当前版本" ---
 check('README 当前工作区版本', /当前工作区\s*\|\s*\*\*v([^*]+)\*\*/.exec(read('README.md'))?.[1] === version);
 check('README 分发链接', has('README.md', `kuaichuan-v${version}-win64.zip`) && has('README.md', `kuaichuan-v${version}.exe`));
@@ -66,7 +54,7 @@ check('打包脚本默认版本', /Label\s*=\s*'([^']+)'/.exec(read('tools/packa
 const pageVersion = (page, key) => new RegExp(`\\b${key}:\\s*'([^']+)'`)
   .exec(read('src', 'pages', page, page + '.js'))?.[1];
 const build = pageVersion('index', 'build');
-check('首页与账号页小程序版本一致', build && build === pageVersion('account', 'version'), build);
+check('小程序构建号存在', !!build, build);
 check('小程序下载页电脑端版本', /var ver = '([^']+)'/.exec(read('src/pages/pc/pc.js'))?.[1] === version);
 const canonical = read('tools/start-candidate.cmd').replace(/\r\n/g, '\n');
 for (const file of ['releases/启动快传.cmd', 'releases/start-kuaichuan.cmd', 'dist/launch.cmd']) {

@@ -232,11 +232,7 @@ impl Canvas {
             400,
             LEFT,
         );
-        let (ink, fill) = if m.bound || m.lan {
-            (ACCENT, ACCENT_SOFT)
-        } else {
-            (WARN, SURFACE_3)
-        };
+        let (ink, fill) = (ACCENT, ACCENT_SOFT);
         self.box_at(20, 146, 196, 34, 17, fill, fill);
         self.box_at(36, 159, 8, 8, 4, ink, ink);
         self.label(m.status(), 52, 163, 150, 14, ink, 600, LEFT);
@@ -261,45 +257,15 @@ impl Canvas {
         let code_size = if m.code.chars().count() > 6 { 20 } else { 40 };
         self.label(&spaced(&m.code), 43, 84, 290, code_size, TEXT, 700, LEFT);
         self.label(&m.device, 44, 120, 285, 13, SUB, 400, LEFT);
-        if m.lan {
-            self.label("局域网地址", 387, 43, 165, 14, SUB, 400, LEFT);
-            if m.addr.is_empty() {
-                self.label("未检测到本机 IP", 387, 84, 288, 22, WARN, 700, LEFT);
-            } else {
-                self.label(&m.addr, 387, 84, 288, 24, TEXT, 700, LEFT);
-            }
-            self.label("手机端选「直接连电脑（局域网）」", 387, 120, 285, 13, SUB, 400, LEFT);
-        } else if !m.polled && !m.bound {
-            self.label("设备归属", 387, 43, 268, 14, SUB, 400, LEFT);
-            self.label("正在确认", 387, 83, 270, 25, TEXT, 700, LEFT);
-            self.label(
-                "正在查询已有绑定，请稍候",
-                387,
-                120,
-                280,
-                13,
-                SUB,
-                400,
-                LEFT,
-            );
-        } else if !m.bound {
-            self.label("动态确认码", 387, 43, 165, 14, ACCENT, 500, LEFT);
-            let timer = format!("{:02}:{:02} 后刷新", m.left / 60, m.left % 60);
-            self.label(&timer, 552, 43, 122, 13, SUB, 400, RIGHT);
-            self.label(&spaced(&m.confirm), 386, 84, 288, 40, ACCENT, 700, LEFT);
-            self.box_at(387, 119, 289, 5, 2, PRESS, PRESS);
-            let seconds = crate::CONFIRM_TTL_MS / 1000;
-            let width = (289 * m.left.min(seconds) / seconds) as i32;
-            if width > 1 {
-                self.box_at(387, 119, width, 5, 2, ACCENT, ACCENT);
-            }
+        self.label("局域网地址", 387, 43, 165, 14, SUB, 400, LEFT);
+        if m.addr.is_empty() {
+            self.label("未检测到本机 IP", 387, 84, 288, 22, WARN, 700, LEFT);
         } else {
-            self.label("设备归属", 387, 43, 268, 14, SUB, 400, LEFT);
-            self.label("已完成绑定", 387, 83, 270, 25, ACCENT, 700, LEFT);
-            self.label("无需再次输入动态确认码", 387, 120, 280, 13, SUB, 400, LEFT);
+            self.label(&m.addr, 387, 84, 288, 24, TEXT, 700, LEFT);
         }
+        self.label("手机端「添加设备」填地址与配对码", 387, 120, 285, 13, SUB, 400, LEFT);
         let stats = [
-            ("运行模式", if m.lan { "局域网直连" } else { "云端中转" }.to_owned()),
+            ("运行模式", "局域网直连".to_owned()),
             ("本机端口", m.port.to_string()),
             ("运行时长", m.uptime()),
             ("已识别智能体", format!("{} 个", m.agents.iter().filter(|a| a.2).count())),
@@ -311,27 +277,10 @@ impl Canvas {
             self.label(value, x + 16, 211, 133, 20, TEXT, 600, LEFT);
         }
         self.box_at(24, 252, 672, 78, 11, CARD, LINE);
-        let (title, guide) = if m.lan {
-            (
-                "用手机连接这台电脑",
-                "手机打开小程序，选「直接连电脑（局域网）」，填上方地址与配对码。",
-            )
-        } else if m.bound {
-            (
-                "连接这台电脑",
-                "在手机小程序的设备列表中选择这台电脑，即可连接。",
-            )
-        } else if !m.polled {
-            (
-                "正在连接云端",
-                "暂时无法确认绑定状态时会自动重试，无需重新配对。",
-            )
-        } else {
-            (
-                "用手机绑定这台电脑",
-                "打开快传小程序，选择「添加设备 → 云端添加」，输入上方两个码，再点「连接」。",
-            )
-        };
+        let (title, guide) = (
+            "用手机连接这台电脑",
+            "手机打开小程序「添加设备」，填上方地址与配对码。",
+        );
         self.label(title, 44, 275, 628, 16, TEXT, 600, LEFT);
         self.label(guide, 44, 305, 630, 14, SUB, 400, LEFT);
     }

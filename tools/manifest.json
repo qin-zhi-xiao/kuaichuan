@@ -2,13 +2,23 @@
   "files": [
     {
       "type": "dir",
-      "name": "pages",
+      "name": "pages/pc/img",
+      "parent": "pages/pc"
+    },
+    {
+      "type": "dir",
+      "name": "components",
       "parent": ""
     },
     {
       "type": "dir",
-      "name": "pages/account",
-      "parent": "pages"
+      "name": "components/kctabs",
+      "parent": "components"
+    },
+    {
+      "type": "dir",
+      "name": "pages",
+      "parent": ""
     },
     {
       "type": "dir",
@@ -27,7 +37,7 @@
     },
     {
       "type": "dir",
-      "name": "pages/login",
+      "name": "pages/pc",
       "parent": "pages"
     },
     {
@@ -51,12 +61,6 @@
       "parent": ""
     },
     {
-      "type": "file",
-      "name": "styles/tokens.wxss",
-      "parent": "styles",
-      "remark": "设计令牌，app.wxss 用 @import 引入，必须随 app.wxss 一起推送"
-    },
-    {
       "type": "dir",
       "name": "utils",
       "parent": ""
@@ -64,74 +68,37 @@
     {
       "type": "file",
       "name": "app.js",
-      "parent": "open"
+      "parent": ""
     },
     {
       "type": "file",
       "name": "app.json",
-      "parent": "open"
+      "parent": ""
     },
     {
       "type": "file",
       "name": "app.wxss",
-      "parent": "open"
+      "parent": ""
     },
     {
       "type": "file",
-      "name": "utils/net.js",
-      "parent": "utils"
+      "name": "components/kctabs/kctabs.js",
+      "parent": "components/kctabs"
     },
     {
       "type": "file",
-      "name": "utils/link.js",
-      "parent": "utils",
-      "remark": "统一链路判定：首页/shell/agent/terminal 共用，必须随页面一起推送"
+      "name": "components/kctabs/kctabs.json",
+      "parent": "components/kctabs"
     },
     {
       "type": "file",
-      "name": "utils/relay.js",
-      "parent": "utils"
+      "name": "components/kctabs/kctabs.wxml",
+      "parent": "components/kctabs"
     },
     {
       "type": "file",
-      "name": "utils/tmpl.js",
-      "parent": "utils"
-    },
-    {
-      "type": "file",
-      "name": "utils/user.js",
-      "parent": "utils"
-    },
-    {
-      "type": "file",
-      "name": "utils/work.js",
-      "parent": "utils"
-    },
-    {
-      "type": "file",
-      "name": "utils/ptyview.js",
-      "parent": "utils",
-      "remark": "PTY 视图（暂无引用，保留）"
-    },
-    {
-      "type": "file",
-      "name": "pages/account/account.js",
-      "parent": "pages/account"
-    },
-    {
-      "type": "file",
-      "name": "pages/account/account.json",
-      "parent": "pages/account"
-    },
-    {
-      "type": "file",
-      "name": "pages/account/account.wxml",
-      "parent": "pages/account"
-    },
-    {
-      "type": "file",
-      "name": "pages/account/account.wxss",
-      "parent": "pages/account"
+      "name": "components/kctabs/kctabs.wxss",
+      "parent": "components/kctabs"
     },
     {
       "type": "file",
@@ -195,23 +162,23 @@
     },
     {
       "type": "file",
-      "name": "pages/login/login.js",
-      "parent": "pages/login"
+      "name": "pages/pc/pc.js",
+      "parent": "pages/pc"
     },
     {
       "type": "file",
-      "name": "pages/login/login.json",
-      "parent": "pages/login"
+      "name": "pages/pc/pc.json",
+      "parent": "pages/pc"
     },
     {
       "type": "file",
-      "name": "pages/login/login.wxml",
-      "parent": "pages/login"
+      "name": "pages/pc/pc.wxml",
+      "parent": "pages/pc"
     },
     {
       "type": "file",
-      "name": "pages/login/login.wxss",
-      "parent": "pages/login"
+      "name": "pages/pc/pc.wxss",
+      "parent": "pages/pc"
     },
     {
       "type": "file",
@@ -274,64 +241,34 @@
       "parent": "pages/terminal"
     },
     {
-      "type": "dir",
-      "name": "components",
-      "parent": ""
-    },
-    {
-      "type": "dir",
-      "name": "components/kctabs",
-      "parent": "components"
+      "type": "file",
+      "name": "styles/tokens.wxss",
+      "parent": "styles"
     },
     {
       "type": "file",
-      "name": "components/kctabs/kctabs.js",
-      "parent": "components/kctabs"
+      "name": "utils/link.js",
+      "parent": "utils"
     },
     {
       "type": "file",
-      "name": "components/kctabs/kctabs.json",
-      "parent": "components/kctabs"
+      "name": "utils/net.js",
+      "parent": "utils"
     },
     {
       "type": "file",
-      "name": "components/kctabs/kctabs.wxml",
-      "parent": "components/kctabs"
+      "name": "utils/ptyview.js",
+      "parent": "utils"
     },
     {
       "type": "file",
-      "name": "components/kctabs/kctabs.wxss",
-      "parent": "components/kctabs"
-    },
-    {
-      "type": "dir",
-      "name": "pages/pc",
-      "parent": "pages"
-    },
-    {
-      "type": "dir",
-      "name": "pages/pc/img",
-      "parent": "pages/pc"
+      "name": "utils/relay.js",
+      "parent": "utils"
     },
     {
       "type": "file",
-      "name": "pages/pc/pc.js",
-      "parent": "pages/pc"
-    },
-    {
-      "type": "file",
-      "name": "pages/pc/pc.json",
-      "parent": "pages/pc"
-    },
-    {
-      "type": "file",
-      "name": "pages/pc/pc.wxml",
-      "parent": "pages/pc"
-    },
-    {
-      "type": "file",
-      "name": "pages/pc/pc.wxss",
-      "parent": "pages/pc"
+      "name": "utils/work.js",
+      "parent": "utils"
     }
   ]
 }

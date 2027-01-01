@@ -124,10 +124,7 @@ pub fn watch(windows: Arc<Windows>) {
             thread::sleep(Duration::from_millis(100));
         }
         super::klog("[console] 控制台已全部关闭或启动超时，快传退出");
-        // 退出前先通知云端「我下线了」：手机端立刻看到离线，不用等心跳过期。
-        // 最多等 2 秒（gw_call_timeout），网络不通也不能拖住退出。
-        let offline = thread::spawn(super::send_offline);
-        // Do not wait for a blocked terminal write or cloud long poll.
+        // Do not wait for a blocked terminal write.
         thread::spawn(|| {
             for (sid, _) in super::terminal_sessions::list() {
                 let _ = super::terminal_sessions::close(&sid);
@@ -136,7 +133,6 @@ pub fn watch(windows: Arc<Windows>) {
             super::agent_pty_reset();
             super::term_reset();
         });
-        let _ = offline.join();
         thread::sleep(Duration::from_millis(350));
         std::process::exit(0);
     });

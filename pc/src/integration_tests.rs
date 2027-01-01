@@ -14,10 +14,7 @@ impl TestServer {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let cfg = Config {
             port: listener.local_addr().unwrap().port(),
-            token: "local-http-test".into(), lan: windows.is_none(), unsafe_mode: false,
-            timeout_ms: 5000, cloud: false, env_id: String::new(),
-            api_key: String::new(), device_code: "test".into(), project: String::new(),
-            gw: windows.is_some(), gw_url: String::new(), gw_fast: false,
+            token: "local-http-test".into(), unsafe_mode: false, timeout_ms: 5000,
         };
         listener.set_nonblocking(true).unwrap();
         let app = App {
@@ -117,21 +114,17 @@ fn console_exit_releases_listener() {
         let windows = Arc::new(console_lifetime::Windows::new());
         let server = TestServer::with_windows(Some(windows.clone()));
         console_lifetime::watch(windows.clone());
-        *POLLED.lock().unwrap() = true; // Never query the live gateway.
         assert_eq!(server.request("GET", "/console/window", "", "").0, 401);
         assert!(!server.request("GET", "/", "", "").1.contains("new EventSource"));
-        for bound in [false, true] {
-            *IS_BOUND.lock().unwrap() = bound;
-            let (status, html) = server.request("GET", "/?t=local-http-test", "", "");
-            #[cfg(windows)]
-            {
-                assert_eq!(status, 404);
-                assert!(html.is_empty());
-                assert_eq!(server.request("GET", "/console/window", "", &server.cfg.token).0, 404);
-            }
-            #[cfg(not(windows))]
-            assert!(status == 200 && html.contains("new EventSource"));
+        let (status, html) = server.request("GET", "/?t=local-http-test", "", "");
+        #[cfg(windows)]
+        {
+            assert_eq!(status, 404);
+            assert!(html.is_empty());
+            assert_eq!(server.request("GET", "/console/window", "", &server.cfg.token).0, 404);
         }
+        #[cfg(not(windows))]
+        assert!(status == 200 && html.contains("new EventSource"));
         #[cfg(windows)]
         let open = || windows.attach().unwrap();
         #[cfg(not(windows))]
