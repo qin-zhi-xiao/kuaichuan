@@ -13,6 +13,8 @@ pub struct Launcher {
     code: String,
     port: u16,
     agents: Arc<Mutex<Vec<super::AgentInfo>>>,
+    lan: bool,
+    addr: String,
     opening: AtomicBool,
     restore: AtomicBool,
     #[cfg(test)]
@@ -25,12 +27,22 @@ impl Launcher {
         code: String,
         port: u16,
         agents: Arc<Mutex<Vec<super::AgentInfo>>>,
+        lan: bool,
     ) -> Arc<Self> {
+        let addr = if lan {
+            super::local_ip()
+                .map(|ip| format!("{}:{}", ip, port))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         Arc::new(Self {
             windows,
             code,
             port,
             agents,
+            lan,
+            addr,
             opening: AtomicBool::new(false),
             restore: AtomicBool::new(false),
             #[cfg(test)]
@@ -122,15 +134,17 @@ fn text(words: &mut Vec<u16>, s: &str) {
 
 // Standard DLGTEMPLATE in dialog units. The dialog manager scales the
 // layout with the font and provides keyboard navigation and system controls.
+// Standard DLGTEMPLATE in dialog units. The 118 DLU column on the left is the
+// persistent sidebar (brand + status + navigation); the right side is the page.
 const CONTROLS: [(i32, u16, u16, u16, u16, &str); 8] = [
-    (HEADER, 0, 0, 360, 32, "快传"),
-    (OVERVIEW, 12, 32, 56, 19, "设备概览"),
-    (AGENTS, 71, 32, 51, 19, "智能体"),
-    (LOGS, 125, 32, 56, 19, "运行日志"),
-    (BODY, 0, 51, 360, 146, ""),
-    (HINT, 0, 197, 274, 25, ""),
-    (PREV, 276, 200, 35, 18, "上一页"),
-    (NEXT, 313, 200, 35, 18, "下一页"),
+    (HEADER, 0, 0, 118, 200, "快传"),
+    (OVERVIEW, 12, 104, 94, 26, "设备概览"),
+    (AGENTS, 12, 134, 94, 26, "智能体"),
+    (LOGS, 12, 164, 94, 26, "运行日志"),
+    (BODY, 118, 16, 362, 152, ""),
+    (HINT, 130, 174, 256, 18, ""),
+    (PREV, 396, 174, 35, 18, "上一页"),
+    (NEXT, 433, 174, 35, 18, "下一页"),
 ];
 
 fn template() -> Vec<u32> {
@@ -143,8 +157,8 @@ fn template() -> Vec<u32> {
         CONTROLS.len() as u16,
         0,
         0,
-        360,
-        222,
+        480,
+        200,
         0,
         0,
     ];
@@ -182,6 +196,8 @@ struct Model {
     left: u64,
     bound: bool,
     polled: bool,
+    lan: bool,
+    addr: String,
     elapsed: u64,
     device: String,
     port: u16,
@@ -201,7 +217,9 @@ impl Model {
     }
 
     fn status(&self) -> &'static str {
-        if self.bound {
+        if self.lan {
+            "局域网就绪"
+        } else if self.bound {
             "设备已绑定"
         } else if self.polled {
             "等待绑定"
@@ -308,6 +326,8 @@ impl Dialog<'_> {
             left,
             bound,
             polled,
+            lan: app.lan,
+            addr: app.addr.clone(),
             device: super::hostname(),
             port: app.port,
             agents,
@@ -337,6 +357,14 @@ impl Dialog<'_> {
                 .collect::<Vec<_>>()
                 .join("、"),
             LOGS => format!("运行日志，共 {} 条", model.logs.len()),
+            _ if model.lan => format!(
+                "配对码 {}，{}，局域网地址 {}，运行时间 {}，本机端口 {}",
+                model.code,
+                model.status(),
+                model.addr,
+                model.uptime(),
+                model.port
+            ),
             _ => format!(
                 "配对码 {}，{}，动态确认码 {}，运行时间 {}，本机端口 {}",
                 model.code,
@@ -500,6 +528,8 @@ impl Model {
             left: 426,
             bound: false,
             polled: true,
+            lan: false,
+            addr: "192.168.1.18:8765".into(),
             elapsed: 2584,
             device: "DESKTOP-DEMO".into(),
             port: 8765,
@@ -522,6 +552,7 @@ mod tests {
             "TEST".into(),
             8765,
             Arc::new(Mutex::new(Vec::new())),
+            false,
         )
     }
 

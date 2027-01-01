@@ -208,29 +208,32 @@ impl Canvas {
 }
 
 impl Canvas {
-    fn header(&self, m: &Model) {
-        self.box_at(24, 16, 38, 38, 11, GREEN, GREEN);
-        self.label("快", 24, 34, 38, 22, BG, 700, CENTER);
-        self.label("快传", 74, 34, 60, 23, WHITE, 700, LEFT);
-        self.label("电脑控制台", 135, 35, 105, 15, SOFT, 400, LEFT);
+    fn sidebar(&self, m: &Model) {
+        // 左侧栏（236×440 虚拟像素）：品牌、状态、导航。导航按钮是叠在其上的独立控件。
+        self.box_at(232, 0, 2, self.height, 0, LINE, LINE);
+        self.box_at(20, 26, 42, 42, 12, GREEN, GREEN);
+        self.label("快", 20, 47, 42, 24, BG, 700, CENTER);
+        self.label("快传", 74, 47, 120, 26, WHITE, 700, LEFT);
+        self.label("电脑控制台", 20, 92, 200, 14, SOFT, 400, LEFT);
         self.label(
             &format!("v{}", crate::VERSION),
-            234,
-            35,
-            150,
-            13,
+            20,
+            116,
+            200,
+            12,
             SOFT,
             400,
             LEFT,
         );
-        let (ink, fill) = if m.bound {
+        let (ink, fill) = if m.bound || m.lan {
             (GREEN, TINT)
         } else {
             (AMBER, 0x2a2219)
         };
-        self.box_at(578, 19, 118, 32, 16, fill, fill);
-        self.box_at(595, 31, 8, 8, 4, ink, ink);
-        self.label(m.status(), 610, 35, 78, 14, ink, 600, CENTER);
+        self.box_at(20, 146, 196, 34, 17, fill, fill);
+        self.box_at(36, 159, 8, 8, 4, ink, ink);
+        self.label(m.status(), 52, 163, 150, 14, ink, 600, LEFT);
+        self.box_at(20, 200, 196, 2, 0, LINE, LINE);
     }
 
     fn overview(&self, m: &Model) {
@@ -248,9 +251,18 @@ impl Canvas {
                 s.to_string()
             }
         };
-        self.label(&spaced(&m.code), 43, 84, 290, 40, WHITE, 700, LEFT);
+        let code_size = if m.code.chars().count() > 6 { 20 } else { 40 };
+        self.label(&spaced(&m.code), 43, 84, 290, code_size, WHITE, 700, LEFT);
         self.label(&m.device, 44, 120, 285, 13, SOFT, 400, LEFT);
-        if !m.polled && !m.bound {
+        if m.lan {
+            self.label("局域网地址", 387, 43, 165, 14, SOFT, 400, LEFT);
+            if m.addr.is_empty() {
+                self.label("未检测到本机 IP", 387, 84, 288, 22, AMBER, 700, LEFT);
+            } else {
+                self.label(&m.addr, 387, 84, 288, 24, WHITE, 700, LEFT);
+            }
+            self.label("手机端选「直接连电脑（局域网）」", 387, 120, 285, 13, SOFT, 400, LEFT);
+        } else if !m.polled && !m.bound {
             self.label("设备归属", 387, 43, 268, 14, SOFT, 400, LEFT);
             self.label("正在确认", 387, 83, 270, 25, WHITE, 700, LEFT);
             self.label(
@@ -280,10 +292,10 @@ impl Canvas {
             self.label("无需再次输入动态确认码", 387, 120, 280, 13, SOFT, 400, LEFT);
         }
         let stats = [
-            ("运行模式", "云端中转".to_owned()),
+            ("运行模式", if m.lan { "局域网直连" } else { "云端中转" }.to_owned()),
             ("本机端口", m.port.to_string()),
             ("运行时长", m.uptime()),
-            ("已识别智能体", format!("{} 个", m.agents.len())),
+            ("已识别智能体", format!("{} 个", m.agents.iter().filter(|a| a.2).count())),
         ];
         for (i, (key, value)) in stats.iter().enumerate() {
             let x = 24 + i as i32 * 171;
@@ -292,7 +304,12 @@ impl Canvas {
             self.label(value, x + 16, 211, 133, 20, WHITE, 600, LEFT);
         }
         self.box_at(24, 252, 672, 78, 11, CARD, LINE);
-        let (title, guide) = if m.bound {
+        let (title, guide) = if m.lan {
+            (
+                "用手机连接这台电脑",
+                "手机打开小程序，选「直接连电脑（局域网）」，填上方地址与配对码。",
+            )
+        } else if m.bound {
             (
                 "连接这台电脑",
                 "在手机小程序的设备列表中选择这台电脑，即可连接。",
@@ -416,16 +433,30 @@ impl Canvas {
             (BG, BG, SOFT)
         };
         self.box_at(0, 1, self.width, self.height - 2, 9, fill, edge);
-        self.label(
-            label,
-            1,
-            self.height / 2,
-            self.width - 2,
-            14,
-            ink,
-            if active { 600 } else { 400 },
-            CENTER,
-        );
+        if matches!(id, OVERVIEW | AGENTS | LOGS) {
+            // 侧栏导航：左对齐，像菜单项
+            self.label(
+                label,
+                22,
+                self.height / 2,
+                self.width - 32,
+                15,
+                ink,
+                if active { 600 } else { 400 },
+                LEFT,
+            );
+        } else {
+            self.label(
+                label,
+                1,
+                self.height / 2,
+                self.width - 2,
+                14,
+                ink,
+                if active { 600 } else { 400 },
+                CENTER,
+            );
+        }
         if state & 0x10 != 0 && state & 0x200 == 0 {
             unsafe {
                 DrawFocusRect(
@@ -464,11 +495,10 @@ pub(super) unsafe fn paint(lp: isize, m: &Model, tab: i32, page: usize) {
     SelectObject(dc, GetStockObject(19)); // DC_PEN
     SetBkMode(dc, 1);
     let (width, height) = match id {
-        HEADER => (720, 70),
+        HEADER => (236, 440),
         BODY => (720, 342),
-        HINT => (548, 56),
-        OVERVIEW | LOGS => (112, 42),
-        AGENTS => (102, 42),
+        HINT => (512, 40),
+        OVERVIEW | AGENTS | LOGS => (188, 56),
         _ => (70, 40),
     };
     let canvas = Canvas {
@@ -480,10 +510,10 @@ pub(super) unsafe fn paint(lp: isize, m: &Model, tab: i32, page: usize) {
     };
     canvas.box_at(-1, -1, width + 2, height + 2, 0, BG, BG);
     match id {
-        HEADER => canvas.header(m),
+        HEADER => canvas.sidebar(m),
         BODY if tab == OVERVIEW => canvas.overview(m),
         BODY => canvas.list(m, tab, page),
-        HINT => canvas.label(&m.hint, 24, 24, 512, 13, SOFT, 400, LEFT),
+        HINT => canvas.label(&m.hint, 0, 20, 512, 13, SOFT, 400, LEFT),
         _ => canvas.button(id, item.state, id == tab),
     }
     let _copied = BitBlt(item.dc, r.l, r.t, w, h, dc, 0, 0, 0x00cc0020);
@@ -512,7 +542,7 @@ fn render_sample_dashboard() {
         fn GdiFlush() -> i32;
     }
     let model = Model::sample();
-    let (w, h) = (1440, 1110);
+    let (w, h) = (1920, 1000);
     let info = [40, w, -h, 1 | 32 << 16, 0, 0, 0, 0, 0, 0];
     unsafe {
         let dc = CreateCompatibleDC(0);

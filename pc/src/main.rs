@@ -640,7 +640,7 @@ fn main() {
             };
             #[cfg(windows)]
             let console = native_console::Launcher::new(windows.clone(),
-                cfg.device_code.clone(), cfg.port, app.agents.clone());
+                cfg.device_code.clone(), cfg.port, app.agents.clone(), false);
             let app_probe = app.clone();
             thread::spawn(move || {
                 let list = detect_agents();
@@ -692,6 +692,15 @@ fn main() {
     let listener = match TcpListener::bind(&addr) {
         Ok(l) => l,
         Err(e) => {
+            #[cfg(windows)]
+            {
+                if e.kind() == std::io::ErrorKind::AddrInUse || e.kind() == std::io::ErrorKind::PermissionDenied {
+                    if console_reopen::request(cfg.port) {
+                        println!("  已通知正在运行的快传重新打开控制台");
+                        return;
+                    }
+                }
+            }
             eprintln!("绑定 {} 失败: {}", addr, e);
             eprintln!("端口可能被占用，试试 --port 其他端口");
             return;
@@ -710,6 +719,46 @@ fn main() {
         #[cfg(not(windows))]
         windows: None,
     };
+
+    // 局域网模式同样有原生桌面控制台（设备概览 / 智能体 / 运行日志），
+    // 关闭窗口由 console_lifetime 退出进程（与网关模式保持一致）。
+    #[cfg(windows)]
+    {
+        let windows = Arc::new(console_lifetime::Windows::new());
+        let console = native_console::Launcher::new(
+            windows.clone(),
+            cfg.token.clone(),
+            cfg.port,
+            app.agents.clone(),
+            true,
+        );
+        console_lifetime::watch(windows.clone());
+        let reopen = console.clone();
+        console_reopen::listen(cfg.port, move || reopen.open());
+        console.open();
+    }
+
+    // --lan 时再起一个 IPv6 监听：Rust 在 Windows 上绑 "[::]" 默认 v6only，
+    // 所以 IPv4 仍走上面的监听，这里单独接 IPv6（手机用公网 IPv6 直连）。
+    if cfg.lan {
+        match TcpListener::bind(format!("[::]:{}", cfg.port)) {
+            Ok(l6) => {
+                let app6 = app.clone();
+                thread::spawn(move || {
+                    for s in l6.incoming().flatten() {
+                        let a = app6.clone();
+                        thread::spawn(move || handle_conn(s, a));
+                    }
+                });
+                println!("  IPv6 监听: [::]:{}", cfg.port);
+                println!();
+            }
+            Err(_) => {
+                println!("  提示：本机 IPv6 监听未开启（不影响局域网 IPv4 直连）");
+                println!();
+            }
+        }
+    }
 
     // 后台探测 Agent，不阻塞启动
     let app2 = app.clone();
@@ -2100,6 +2149,25 @@ const PROBE_SLOW_MS: u64 = 2500;
 /// 整轮探测总上限，超过就先返回已拿到的
 const PROBE_TOTAL_MS: u64 = 7000;
 
+/// 探测输出是否表示「这只是个壳 / 已经失效」，而不是真正的版本号。
+/// 典型：Qoder 的 IDE 分发器（~/.qoder/entry/qoder.cmd）常驻 PATH，
+/// 但 CLI 本体没装，`--version` 退出码 0 却只回一行 "Qoder CLI is not installed"。
+fn looks_missing(ver: &str) -> bool {
+    let s = ver.to_lowercase();
+    [
+        "not installed",
+        "not recognized",
+        "command not found",
+        "not found",
+        "no such file",
+        "不是内部或外部命令",
+        "无法将",
+        "未找到",
+    ]
+    .iter()
+    .any(|p| s.contains(p))
+}
+
 fn detect_agents() -> Vec<AgentInfo> {
     let roots = search_roots();
 
@@ -2140,9 +2208,9 @@ fn detect_agents() -> Vec<AgentInfo> {
                 probe_version(&path)
             };
             // 「装上」和「能对话」是两件事，这里按名字判可用性
-            let (ok, note) = if name.contains("Harness") {
-                // dsh 有 headless 单发模式（--profile headless <prompt>），可用
-                (true, String::new())
+            let (ok, note) = if looks_missing(&ver) {
+                // 文件在、但不是能用的 CLI（空壳 shim / 分发器），不算已识别
+                (false, String::from("未安装 CLI"))
             } else if name.contains("Ollama") {
                 if ver.contains("could not connect") {
                     (false, String::from("服务没在跑：先执行 ollama serve"))
@@ -2150,6 +2218,7 @@ fn detect_agents() -> Vec<AgentInfo> {
                     (true, String::new())
                 }
             } else {
+                // DeepSeek Harness 有 headless 单发模式（--profile headless <prompt>），可用
                 (true, String::new())
             };
             AgentInfo {
@@ -5757,5 +5826,20 @@ mod cfg_tests {
     fn plain_text_untouched() {
         let s = "# 只是注释\n没有等号也没有冒号的一行\n";
         assert_eq!(mask_secrets(s), s);
+    }
+
+    #[test]
+    fn missing_cli_output_is_not_a_version() {
+        // Qoder IDE 的分发器常驻 PATH，--version 只会回这句
+        assert!(looks_missing("Qoder CLI is not installed. Install: https://qoder.com"));
+        assert!(looks_missing("'qoder' is not recognized as an internal or external command"));
+        assert!(looks_missing("bash: foo: command not found"));
+        assert!(looks_missing("无法将“xxx”项识别为 cmdlet"));
+        // 真版本号不能被误伤
+        assert!(!looks_missing("2.1.316 (Claude Code)"));
+        assert!(!looks_missing("codex-cli 0.150.1"));
+        assert!(!looks_missing("Hermes Agent v0.20.6 (2026.8.27) · upstream fcd"));
+        assert!(!looks_missing("ollama version is 0.5.4-wacos-bridge"));
+        assert!(!looks_missing("0.2.0-rc.2"));
     }
 }
