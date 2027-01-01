@@ -552,7 +552,7 @@ Page({
       var lower = String(exe).toLowerCase();
       // 支持「单次提问→纯文本」的智能体都标直连。权限模式由各家配置文件决定，
       // 手机端可在 agentcfg 页面编辑各家原生配置（Kimi config.toml / Qoder settings.json 等）。
-      var headless = /codex|hermes|kimi|qoder|opencode|agy|antigravity|zcode|gemini|aider|cursor/.test(lower) ? '1' : '0';
+      var headless = /codex|hermes|kimi|qoder|opencode|agy|antigravity|zcode|gemini|aider|cursor|codebuddy|workbuddy|cbc/.test(lower) ? '1' : '0';
       return {
         name: a.name,
         exe: exe,

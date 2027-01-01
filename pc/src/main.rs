@@ -1482,6 +1482,10 @@ const AGENTS: &[(&str, &[&str])] = &[
     ("OpenCode", &["opencode.cmd", "opencode.exe", "opencode"]),
     ("Antigravity", &["agy.cmd", "agy.exe", "agy"]),
     ("ZCode", &["zcode.cmd", "zcode.exe", "zcode"]),
+    // WorkBuddy：官方桌面版自带 codebuddy CLI（@genie/agent-cli），装在
+    // %LOCALAPPDATA%\Programs\WorkBuddy\versions\<ver>\resources\app.asar.unpacked\cli\bin\codebuddy，
+    // 不在 PATH 里，由 workbuddy_cli() 兜底定位；不探测 WorkBuddy.exe（那是 Electron GUI）。
+    ("WorkBuddy", &["codebuddy.cmd", "codebuddy.exe", "cbc.cmd", "cbc.exe", "codebuddy"]),
 ];
 
 // 搜索根目录：PATH + 常见安装位置（桌面应用不在 PATH 里）
@@ -1506,6 +1510,8 @@ fn search_roots() -> Vec<std::path::PathBuf> {
     if let Ok(v) = env::var("USERPROFILE") {
         extra.push(format!("{}\\.local\\bin", v));    // Kimi / ZCode / agy 官方脚本装这里
         extra.push(format!("{}\\.qoder\\bin", v));
+        extra.push(format!("{}\\.opencode\\bin", v));  // OpenCode 官方安装脚本
+        extra.push(format!("{}\\.bun\\bin", v));       // bun add -g opencode-ai
     }
     if let Ok(v) = env::var("ProgramFiles") {
         extra.push(v.clone());
@@ -1696,12 +1702,48 @@ fn looks_missing(ver: &str) -> bool {
     .any(|p| s.contains(p))
 }
 
+/// WorkBuddy 桌面版自带 codebuddy CLI，但藏在 versions/<ver>/resources/app.asar.unpacked/cli/bin 下。
+/// 取版本号最大且确实带 CLI 的那个目录；跳过 `.5.13.2.stub` 这类占位目录。
+fn workbuddy_cli() -> Option<std::path::PathBuf> {
+    let local = env::var("LOCALAPPDATA").ok()?;
+    let versions = Path::new(&local)
+        .join("Programs").join("WorkBuddy").join("versions");
+    let mut best: Option<(Vec<u64>, std::path::PathBuf)> = None;
+    for ent in std::fs::read_dir(&versions).ok()?.flatten() {
+        let dir = ent.path();
+        if !dir.is_dir() { continue; }
+        let name = ent.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') { continue; }
+        let cli = dir.join("resources").join("app.asar.unpacked")
+            .join("cli").join("bin").join("codebuddy");
+        if !cli.is_file() { continue; }
+        let ver: Vec<u64> = name.split(|c: char| !c.is_ascii_digit())
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse::<u64>().ok())
+            .collect();
+        match &best {
+            Some((bv, _)) if *bv >= ver => {}
+            _ => best = Some((ver, cli)),
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// 没有扩展名的 Node 脚本入口（如 WorkBuddy 内置的 cli/bin/codebuddy）不能直接 spawn，
+/// 要交给 node 代跑。判据：无扩展名的现存文件且内容以 `#!` 开头。
+fn is_js_script(path: &str) -> bool {
+    let p = Path::new(path);
+    if p.extension().is_some() || !p.is_file() { return false; }
+    std::fs::read(p).map(|b| b.starts_with(b"#!")).unwrap_or(false)
+}
+
 fn detect_agents() -> Vec<AgentInfo> {
     let roots = search_roots();
 
     // 先定位所有命中，避免串行探测拖慢
     let mut jobs: Vec<(&'static str, String, std::path::PathBuf)> = Vec::new();
     for (name, candidates) in AGENTS {
+        let mut hit_any = false;
         for cand in *candidates {
             let mut hit: Option<std::path::PathBuf> = None;
             for d in &roots {
@@ -1717,7 +1759,14 @@ fn detect_agents() -> Vec<AgentInfo> {
                     cand.to_string(),
                     p,
                 ));
+                hit_any = true;
                 break;
+            }
+        }
+        // WorkBuddy 的 CLI 不在 PATH：回退到桌面版安装目录里自带的那个
+        if !hit_any && *name == "WorkBuddy" {
+            if let Some(p) = workbuddy_cli() {
+                jobs.push(("WorkBuddy", String::from("codebuddy"), p));
             }
         }
     }
@@ -1779,7 +1828,14 @@ fn probe_version(p: &Path) -> String {
 }
 
 fn probe_version_with(p: &Path, timeout_ms: u64) -> String {
-    let mut c = Command::new(p);
+    let ps = p.to_string_lossy();
+    let mut c = if is_js_script(&ps) {
+        let mut c = Command::new(node_near(&ps).unwrap_or_else(|| String::from("node")));
+        c.arg(p);
+        c
+    } else {
+        Command::new(p)
+    };
     c.arg("--version")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -2584,6 +2640,13 @@ fn agent_bin(hint: &str) -> String {
     let npm = format!("{}\\AppData\\Roaming\\npm", home);
     let localbin = format!("{}\\.local\\bin", home);
     let la = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| format!("{}\\AppData\\Local", home));
+    if hint.contains("workbuddy") || hint.contains("codebuddy") || hint == "cbc" || hint.starts_with("cbc.") {
+        for c in [format!("{}\\codebuddy.cmd", npm), format!("{}\\cbc.cmd", npm)] {
+            if std::path::Path::new(&c).exists() { return c; }
+        }
+        if let Some(p) = workbuddy_cli() { return p.to_string_lossy().to_string(); }
+        return String::from("codebuddy");
+    }
     let cands: Vec<String> = if hint.contains("hermes") {
         vec![format!("{}\\hermes\\bin\\hermes.exe", la)]
     } else if hint.contains("codex") {
@@ -2595,7 +2658,12 @@ fn agent_bin(hint: &str) -> String {
     } else if hint.contains("qoder") {
         vec![format!("{}\\qoder.cmd", npm), format!("{}\\qoderclicn.cmd", npm)]
     } else if hint.contains("opencode") {
-        vec![format!("{}\\opencode.cmd", npm), format!("{}\\opencode.exe", localbin)]
+        vec![
+            format!("{}\\opencode.cmd", npm),
+            format!("{}\\opencode.exe", localbin),
+            format!("{}\\.opencode\\bin\\opencode.exe", home),
+            format!("{}\\.bun\\bin\\opencode.exe", home),
+        ]
     } else if hint.contains("agy") || hint.contains("antigravity") {
         vec![format!("{}\\agy\\bin\\agy.exe", la), format!("{}\\agy.exe", localbin)]
     } else if hint.contains("zcode") {
@@ -2656,7 +2724,8 @@ fn agent_run_start(text: &str, agent: &str) -> Result<(), String> {
     // 新接入的 CLI 都出纯文本（不是 claude 那种逐行 JSON 事件），统一走「每行包成 text」这条路。
     let is_plain = low.contains("kimi") || low.contains("qoder") || low.contains("opencode")
         || low.contains("agy") || low.contains("antigravity") || low.contains("zcode")
-        || low.contains("gemini") || low.contains("aider") || low.contains("cursor");
+        || low.contains("gemini") || low.contains("aider") || low.contains("cursor")
+        || low.contains("workbuddy") || low.contains("codebuddy") || low.contains("cbc");
     if low.contains("ollama") {
         return Err(String::from("这台没装 ollama"));
     }
@@ -2688,7 +2757,14 @@ fn agent_run_start(text: &str, agent: &str) -> Result<(), String> {
         ]
     } else if is_plain {
         // 新接入的 CLI 出纯文本：直接复用 agent_args，和 headless 路径共用一份参数表
-        let mut v = vec![String::from("/c"), bin.clone()];
+        let mut v = Vec::new();
+        if is_js_script(&bin) {
+            // WorkBuddy 内置 codebuddy 是无扩展名的 Node 脚本，不能交给 cmd.exe
+            v.push(bin.clone());
+        } else {
+            v.push(String::from("/c"));
+            v.push(bin.clone());
+        }
         v.extend(agent_args(&bin, &prompt));
         v
     } else {
@@ -2705,7 +2781,11 @@ fn agent_run_start(text: &str, agent: &str) -> Result<(), String> {
     // 不再用 --resume：同一 cwd 下 claude 有时找不到刚建的会话（No conversation found），
     // 多轮上下文改由小程序把最近几条消息拼进 prompt，行为更可预期。
 
-    let mut c = Command::new("cmd.exe");
+    let mut c = if is_plain && is_js_script(&bin) {
+        Command::new(node_near(&bin).unwrap_or_else(|| String::from("node")))
+    } else {
+        Command::new("cmd.exe")
+    };
     if is_hermes {
         if let Some(k) = deepseek_key() {
             c.env("DEEPSEEK_API_KEY", k);
@@ -3042,10 +3122,26 @@ fn npm_cmd_entry(cmd_path: &str) -> Option<String> {
 
 /// npm 目录旁通常有个 node.exe，优先用它
 fn node_near(cmd_path: &str) -> Option<String> {
-    let dir = Path::new(cmd_path).parent()?;
-    let cand = dir.join("node.exe");
-    if cand.is_file() {
-        return Some(cand.to_string_lossy().to_string());
+    if let Some(dir) = Path::new(cmd_path).parent() {
+        let cand = dir.join("node.exe");
+        if cand.is_file() {
+            return Some(cand.to_string_lossy().to_string());
+        }
+    }
+    // 从桌面快捷方式启动时 PATH 里未必有 node，补几个常见安装位
+    for k in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Ok(v) = env::var(k) {
+            let cand = Path::new(&v).join("nodejs").join("node.exe");
+            if cand.is_file() {
+                return Some(cand.to_string_lossy().to_string());
+            }
+        }
+    }
+    if let Ok(v) = env::var("LOCALAPPDATA") {
+        let cand = Path::new(&v).join("Programs").join("nodejs").join("node.exe");
+        if cand.is_file() {
+            return Some(cand.to_string_lossy().to_string());
+        }
     }
     which_exe("node.exe")
 }
@@ -3078,6 +3174,10 @@ fn agent_args(exe: &str, text: &str) -> Vec<String> {
     } else if name.contains("kimi") {
         vec!["-p".into(), text.to_string(), "--output-format".into(), "text".into()]
     } else if name.contains("qoder") {
+        vec!["-p".into(), text.to_string(), "--output-format".into(), "text".into()]
+    } else if name.contains("codebuddy") || name == "cbc" || e.contains("workbuddy") {
+        // WorkBuddy Code CLI：-p 单发，默认 text 输出。
+        // 权限由 CLI 自己的配置/登录态决定，快传不注入 -y（不替用户开最高权限）。
         vec!["-p".into(), text.to_string(), "--output-format".into(), "text".into()]
     } else if name.contains("opencode") {
         vec!["run".into(), text.to_string()]
@@ -3226,6 +3326,11 @@ fn run_headless_direct(exe: &str, args: &[String], timeout_ms: u64) -> Result<St
         } else {
             cmd_exe = "cmd.exe".to_string();
         }
+    } else if is_js_script(exe) {
+        // 无扩展名的 Node 脚本（WorkBuddy 内置 codebuddy）：node <脚本> <参数>
+        let node = node_near(exe).unwrap_or_else(|| "node".to_string());
+        cmd_exe = node;
+        pre.push(exe.to_string());
     }
 
     let mut c = Command::new(&cmd_exe);
@@ -4196,5 +4301,16 @@ mod cfg_tests {
         assert!(!looks_missing("Hermes Agent v0.20.6 (2026.8.27) · upstream fcd"));
         assert!(!looks_missing("ollama version is 0.5.4-wacos-bridge"));
         assert!(!looks_missing("0.2.0-rc.2"));
+    }
+
+    #[test]
+    fn workbuddy_cli_uses_print_mode_without_permission_flags() {
+        let a = agent_args("C:\\x\\cli\\bin\\codebuddy", "你好");
+        assert_eq!(a, vec!["-p".to_string(), "你好".to_string(), "--output-format".to_string(), "text".to_string()]);
+        // 不替用户开最高权限：不得注入 -y / --dangerously-skip-permissions
+        assert!(!a.iter().any(|s| s == "-y" || s.contains("dangerously")));
+        // OpenCode / Antigravity 的参数表保持原样
+        assert_eq!(agent_args("C:\\x\\opencode.cmd", "hi"), vec!["run".to_string(), "hi".to_string()]);
+        assert_eq!(agent_args("C:\\x\\agy.exe", "hi"), vec!["-p".to_string(), "hi".to_string()]);
     }
 }
