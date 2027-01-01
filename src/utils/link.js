@@ -8,7 +8,7 @@
 //   登录态 → 和以上都无关
 // 结果就是首页说「已连上」，进终端说「未连接」。
 //
-// 现在所有页面共用 check()：局域网真探 /ping，云端真查设备心跳。
+// 现在所有页面共用 check()：局域网核验访问权限，云端查设备心跳。
 // 判定的是「此刻能不能连到那台电脑」，不是「配置里有没有地址」。
 //
 // 局域网失败后再往云端回退，由各页面按 check() 的 mode 执行 ——
@@ -23,6 +23,7 @@ var STALE_MS = 75 * 1000;
 // 一次判定 4 秒内复用，避免进个页面连打两次 ping + 两次 devices
 var TTL = 4000;
 var cache = null;
+var latestCheck = 0;
 
 function num(v) {
   if (v && typeof v === 'object') {
@@ -119,7 +120,8 @@ function localBound(code) {
 // preList：调用方刚拉过的设备列表，复用它能省掉一次重复 HTTPS。
 function cloudCheck(code, preList) {
   var c = code || relay.getDeviceCode();
-  if (!relay.cloudToken()) {
+  var session = relay.cloudToken();
+  if (!session) {
     if (localBound(c)) {
       return Promise.resolve({
         online: false, bound: true, mode: '', name: savedName(),
@@ -130,7 +132,12 @@ function cloudCheck(code, preList) {
   }
   var listP = Array.isArray(preList) ? Promise.resolve(preList) : relay.listDevices();
   return listP.then(function (list) {
+    if (session !== relay.cloudToken() || c !== relay.getDeviceCode() ||
+        wx.getStorageSync('kc_lan_only') === true) {
+      return {online:false, bound:false, mode:'', name:'', reason:'连接信息已更新，请刷新'};
+    }
     var d = findDevice(list, c);
+    if (d && d.mine === false) d = null;
     if (d && fresh(d)) {
       var nm = d.name || d.deviceCode;
       rememberName(nm);
@@ -167,19 +174,33 @@ function cloudCheck(code, preList) {
 // force=true 时绕过缓存真探一次（进终端页、点重连时用）
 // preList：已经拉过的设备列表（loadDevices 里传进来，免掉二次 devices 请求）
 function check(force, preList) {
-  if (!force && cache && Date.now() - cache.at < TTL) return Promise.resolve(cache.value);
   var code = relay.getDeviceCode();
   var host = net.getLanHost();
-  // 局域网探测（最长 1.2 秒）和云端查心跳互不依赖：并行跑，局域网通了就用局域网。
+  var session = relay.cloudToken();
+  var lanOnly = wx.getStorageSync('kc_lan_only') === true;
+  if (!force && !preList && cache && cache.code === code && cache.host === host &&
+      cache.session === session && cache.lanOnly === lanOnly && Date.now() - cache.at < TTL) {
+    return Promise.resolve(cache.value);
+  }
+  var checkId = ++latestCheck;
+  // 局域网校验和云端查心跳互不依赖：并行跑，局域网通了就用局域网。
   // 以前先等局域网探完超时才查云端，电脑关着时白白多等一截。
   var lanP = host ? net.probeLan() : Promise.resolve(false);
-  var cloudP = cloudCheck(code, preList);
+  var cloudP = lanOnly
+    ? Promise.resolve({online:false, bound:localBound(code), mode:'', name:savedName(), reason:'局域网暂时不可用'})
+    : cloudCheck(code, preList);
   var p = lanP.then(function (ok) {
     if (ok) return { online: true, bound: true, mode: 'lan', name: host };
     return cloudP;
   });
   return p.then(function (st) {
-    cache = { at: Date.now(), value: st };
+    if (code !== relay.getDeviceCode() || session !== relay.cloudToken() || host !== net.getLanHost() ||
+        lanOnly !== (wx.getStorageSync('kc_lan_only') === true)) {
+      return {online:false, bound:false, mode:'', name:'', reason:'连接信息已更新，请刷新'};
+    }
+    if (checkId === latestCheck) {
+      cache = { at: Date.now(), code:code, host:host, session:session, lanOnly:lanOnly, value: st };
+    }
     return st;
   });
 }

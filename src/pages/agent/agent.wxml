@@ -4,17 +4,24 @@
   <view class="drawer-mask" wx:if="{{drawerOpen}}" bindtap="closeDrawer"></view>
   <view class="drawer {{drawerOpen ? 'drawer-open' : ''}}">
     <view class="drawer-head">
-      <text class="drawer-title">对话</text>
+      <text class="drawer-title">{{archived ? '已归档' : '对话'}}</text>
       <text class="drawer-new" bindtap="newChat">＋</text>
+    </view>
+    <view class="drawer-tools">
+      <text bindtap="showHistory">搜索与收藏</text>
+      <text bindtap="toggleArchive">{{archived ? '返回对话' : '已归档'}}</text>
     </view>
     <scroll-view class="drawer-list" scroll-y>
       <view class="sess {{item.id === currentId ? 'sess-on' : ''}}"
-            wx:for="{{sessions}}" wx:key="id"
+            wx:for="{{chatRows}}" wx:key="id"
             data-id="{{item.id}}" bindtap="switchChat">
-        <view class="sess-name">{{item.agent}}</view>
+        <view class="row">
+          <text class="sess-name">{{item.unread ? '● ' : ''}}{{item.pinned ? '置顶 · ' : ''}}{{item.name}}</text>
+          <text class="sess-more" data-id="{{item.id}}" catchtap="chatMenu">•••</text>
+        </view>
         <view class="sess-meta">{{item.preview || '新对话'}}</view>
       </view>
-      <view class="drawer-empty" wx:if="{{sessions.length === 0}}">还没有对话</view>
+      <view class="drawer-empty" wx:if="{{!chatRows.length}}">{{archived ? '还没有归档对话' : '还没有对话'}}</view>
     </scroll-view>
     <view class="drawer-foot">
       <view class="drawer-cfg" bindtap="goConfig">⚙ 智能体配置</view>
@@ -76,13 +83,14 @@
   <!-- 对话区 -->
   <scroll-view class="msgs" scroll-y scroll-into-view="{{anchor}}" scroll-with-animation>
     <view class="msg" wx:for="{{messages}}" wx:key="id" id="{{item.id}}">
-      <view class="bubble {{item.role === 'me' ? 'bubble-me' : 'bubble-ai'}}">{{item.text}}</view>
+      <view wx:if="{{item.text}}" class="bubble {{item.role === 'me' ? 'bubble-me' : 'bubble-ai'}}"
+            data-id="{{item.id}}" bindlongpress="messageMenu">{{item.text}}</view>
       <!-- 从回复里抽出来的文件，点一下看内容 -->
       <view class="chips" wx:if="{{item.files && item.files.length}}">
         <text class="chip" wx:for="{{item.files}}" wx:for-item="f" wx:key="*this"
               data-path="{{f}}" bindtap="openFile">{{f}}</text>
       </view>
-      <text class="msg-time" wx:if="{{item.time}}">{{item.time}}</text>
+      <text class="msg-time" wx:if="{{item.time}}">{{item.starred ? '★ 已收藏 · ' : ''}}{{item.time}}</text>
     </view>
     <view class="msg" wx:if="{{busy}}">
       <view class="bubble bubble-ai bubble-wait">
@@ -106,7 +114,7 @@
               placeholder="{{currentAgent ? '发消息给 ' + currentAgent : '先选一个智能体'}}"
               placeholder-class="ph" auto-height maxlength="2000"
               confirm-type="send" bindconfirm="send" cursor-spacing="20"/>
-    <view class="composer-send {{draft ? 'send-on' : ''}}" bindtap="send">发送</view>
+    <view class="composer-send {{draft && !busy ? 'send-on' : ''}}" bindtap="send">{{busy ? '等待中' : '发送'}}</view>
   </view>
 
   <!-- 智能体选择弹层 -->

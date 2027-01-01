@@ -17,7 +17,7 @@ Page({
     hint: '',
     devOpen: false,
     resetInfo: '',
-    version: '1.4.0',
+    version: '1.18.12',
     tapsLeft: 5,
     tapHint: false,
     signedOut: false

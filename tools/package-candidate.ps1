@@ -18,8 +18,10 @@ $miniFiles = @(Get-ChildItem -LiteralPath $srcRoot -File -Recurse | Where-Object
 if ($miniFiles | Where-Object { $_.Extension -notin '.js','.json','.wxml','.wxss','.jpg','.png','.svg' }) {
     throw 'Unexpected file type in miniapp source'
 }
+& (Join-Path $PSScriptRoot 'package-edu.ps1')
 $desktopRoot = Join-Path $outputRoot 'desktop'
 New-Item -ItemType Directory -Path $desktopRoot | Out-Null
+Copy-Item -LiteralPath (Join-Path $projectRoot 'dist/edu/kuaichuan-edu.zip') -Destination $outputRoot
 Copy-Item -LiteralPath $exe -Destination (Join-Path $desktopRoot 'kuaichuan.exe')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'start-candidate.cmd') -Destination (Join-Path $desktopRoot '启动快传.cmd')
 Compress-Archive -LiteralPath (Join-Path $desktopRoot 'kuaichuan.exe'),(Join-Path $desktopRoot '启动快传.cmd') -DestinationPath (Join-Path $outputRoot 'desktop-win64.zip')

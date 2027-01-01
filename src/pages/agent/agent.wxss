@@ -40,11 +40,14 @@ page { height: 100%; }
 }
 .drawer-title { font-size: var(--fs-lg); color: var(--c-text); font-weight: 600; }
 .drawer-new { font-size: var(--fs-2xl); color: var(--c-text-3); line-height: 1; padding: 0 8rpx; }
-.drawer-list { flex: 1; min-height: 0; padding: 0 16rpx; }
+.drawer-list { flex: 1; height: 0; min-height: 0; padding: 0 16rpx; }
+.drawer-tools { display:flex; justify-content:space-between; padding:0 28rpx 12rpx; font-size:var(--fs-sm); color:var(--c-text-3); }
+.drawer-tools text { padding:16rpx 0; }
+.sess-more { padding:12rpx 16rpx; color:var(--c-text-3); }
 .sess { padding: 22rpx 20rpx; border-radius: var(--r-md); margin-bottom: var(--sp-1); }
 .sess:active { background: var(--c-surface-2); }
 .sess-on { background: var(--ag-bubble-2); }
-.sess-name { font-size: var(--fs-base); color: var(--c-text); }
+.sess-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size: var(--fs-base); color: var(--c-text); }
 .sess-meta { font-size: var(--fs-sm); color: var(--c-text-4); margin-top: var(--sp-1); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .drawer-empty { padding: 40rpx 20rpx; font-size: var(--fs-sm); color: var(--c-text-4); text-align: center; }
 .drawer-foot { padding: 20rpx 28rpx 40rpx; border-top: 1rpx solid var(--c-line-3); }

@@ -6,4 +6,4 @@ if not exist "%~dp0kuaichuan.exe" (
   exit /b 1
 )
 start "" "%~dp0kuaichuan.exe"
-exit /b 0
+exit /b %errorlevel%

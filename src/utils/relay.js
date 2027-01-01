@@ -68,8 +68,17 @@ function cloudHttp(action, payload) {
 function cloudClaim(code, confirmCode, nick) {
   var c = String(code || '').trim();
   if (!c) return Promise.reject(new Error('先填电脑上显示的配对码'));
+  var session = cloudToken();
+  var previous = getDeviceCode();
+  var account = wx.getStorageSync('kc_token');
   return cloudHttp('claim', { code: c, confirmCode: confirmCode || '', nick: nick || selfNick() }).then(function (r) {
-    if (r && r.token) setCloudToken(r.token);
+    if (cloudToken() !== session || previous !== getDeviceCode() || account !== wx.getStorageSync('kc_token')) {
+      throw new Error('登录或设备已切换，请刷新设备列表');
+    }
+    if (!r || typeof r.token !== 'string' || !r.token.trim()) throw new Error('未收到绑定凭据，请刷新设备列表');
+    setCloudToken(r.token);
+    if (cloudToken() !== r.token) throw new Error('绑定已确认，但本机未能保存凭据，请检查微信存储空间');
+    clearListCache();
     return r;
   });
 }
@@ -219,23 +228,40 @@ function cachedList() {
 }
 
 function clearListCache() {
+  _listInflight = null;
   try { wx.removeStorageSync(LIST_CACHE_KEY); } catch (e) {}
+  try { wx.removeStorageSync('kc_bound_name'); } catch (e) {}
 }
 
 function listDevices() {
-  if (_listInflight) return _listInflight;
+  var session = cloudToken();
+  var code = getDeviceCode();
+  if (_listInflight && _listInflight.session === session && _listInflight.code === code) {
+    return _listInflight.result;
+  }
+  var request = { session: session, code: code };
+  function checkCurrent() {
+    if (_listInflight !== request || cloudToken() !== session || getDeviceCode() !== code) {
+      throw new Error('设备已切换，忽略上次刷新结果');
+    }
+  }
   // Never turn a timeout, expired session or malformed response into "no devices".
   var ready = CLOUD_BASE && cloudToken() ? Promise.resolve() : Promise.resolve().then(ensureToken);
-  _listInflight = ready.then(function () {
+  _listInflight = request;
+  request.result = ready.then(function () {
+    checkCurrent();
     return call('devices', {});
   }).then(function (r) {
+    checkCurrent();
     if (!r || r.ok !== true || !Array.isArray(r.list)) throw new Error('设备列表暂不可用');
     // 空列表多半是「还没归属/暂时不可用」，别拿它覆盖本地缓存
-    if (r.list.length) saveListCache(r.list);
-    return r.list;
+    var list = r.list.filter(function (d) { return d && d.deviceCode && d.mine !== false; });
+    if (list.length) saveListCache(list);
+    return list;
   });
-  _listInflight.then(function () { _listInflight = null; }, function () { _listInflight = null; });
-  return _listInflight;
+  function finished() { if (_listInflight === request) _listInflight = null; }
+  request.result.then(finished, finished);
+  return request.result;
 }
 
 function bindingStatus(code) {
@@ -248,6 +274,7 @@ function bindingStatus(code) {
 // A delayed response for a previous pairing must not erase a new one.
 function forgetReleased(code, token) {
   if (!code || getDeviceCode() !== code || cloudToken() !== token) return false;
+  require('./work.js').detach(code);
   var net = require('./net.js');
   wx.removeStorageSync(KEYS.deviceCode);
   wx.removeStorageSync('kc_setup_done');
@@ -525,7 +552,9 @@ function pushStatus() {
 function deviceRemove(deviceCode) {
   var token = cloudToken();
   return call('device_remove', { deviceCode: deviceCode }).then(function (r) {
-    if (r && r.ok === true) forgetReleased(deviceCode, token);
+    if (r && r.ok === true && cloudToken() === token && !forgetReleased(deviceCode, token)) {
+      require('./work.js').detach(deviceCode);
+    }
     return r;
   });
 }

@@ -123,6 +123,7 @@ function setNickname(nick) {
 // 恢复出厂：只清本地，不删云端账号
 var RESET_KEYS = [
   'kc_user', 'kc_token', 'kc_cloud_token', 'kc_device_code', 'kc_history', 'kc_setup_done',
+  'kc_devices_cache', 'kc_bound_name', 'kc_lan_only', 'kc_route', 'kc_sessions',
   'kc_shell', 'kc_lan_host', 'kc_lan_token', 'kc_last_mode', 'kc_mock', 'kc_chats'
 ];
 function resetToLoggedOut(opts) {
@@ -136,8 +137,9 @@ function resetToLoggedOut(opts) {
       removed = keys;
     } catch (e) {}
   } else {
-    for (var j = 0; j < RESET_KEYS.length; j++) {
-      var k = RESET_KEYS[j];
+    var resetKeys = RESET_KEYS.concat(require('./work.js').resetKeys());
+    for (var j = 0; j < resetKeys.length; j++) {
+      var k = resetKeys[j];
       try {
         var v = wx.getStorageSync(k);
         if (v !== '' && v !== undefined && v !== null) removed.push(k);

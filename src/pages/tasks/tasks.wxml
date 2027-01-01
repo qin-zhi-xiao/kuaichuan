@@ -1,0 +1,52 @@
+<view class="page">
+  <view class="switcher">
+    <view wx:for="{{sections}}" wx:key="*this" data-index="{{index}}" bindtap="section"
+          class="choice {{section === index ? 'chosen' : ''}}">{{item}}</view>
+  </view>
+  <scroll-view scroll-y class="records">
+    <block wx:if="{{section === 2}}">
+      <view class="box">
+        <view class="report"><text user-select>{{report}}</text></view>
+        <view class="btn-primary" bindtap="copyReport">复制日报</view>
+      </view>
+      <view class="sub note">按本机日期汇总当天发起的任务。摘录来自本地记录，不会上传给模型。</view>
+    </block>
+    <block wx:else>
+      <view class="box summary" wx:if="{{section === 0}}">
+        <view><view class="title-md">{{stats.total}}</view><text class="sub">全部任务</text></view>
+        <view><view class="title-md">{{stats.rate}}</view><text class="sub">完成率</text></view>
+        <view><view class="title-md">{{stats.duration}}</view><text class="sub">已结束累计耗时</text></view>
+      </view>
+      <input class="input" placeholder="{{section === 0 ? '搜索任务或结果' : '搜索对话名称或消息'}}"
+             value="{{query}}" bindinput="search" confirm-type="search"/>
+      <view wx:if="{{section === 0}}" class="filters">
+        <text wx:for="{{filters}}" wx:key="*this" data-filter="{{item}}" bindtap="filter"
+              class="pill {{filter === item ? 'active' : ''}}">{{item}}{{item === '未读' && stats.unread ? ' ' + stats.unread : ''}}</text>
+      </view>
+      <view wx:else class="filters">
+        <text class="pill {{favorites ? 'active' : ''}}" bindtap="favorites">{{favorites ? '★ 仅看收藏' : '☆ 仅看收藏'}}</text>
+      </view>
+      <view class="sub note" wx:if="{{!rows.length}}">{{section === 0 && !stats.total ? '还没有任务。向智能体发送消息后，进度会显示在这里。' : '没有符合条件的记录'}}</view>
+      <view class="box record" wx:for="{{rows}}" wx:key="key" data-key="{{item.key}}" bindtap="expand">
+        <view class="row">
+          <text class="name">{{item.unread ? '● ' : ''}}{{item.starred ? '★ ' : ''}}{{item.title}}</text>
+          <text class="sub {{item.state === 'failed' ? 'error' : ''}}">{{item.status}}</text>
+        </view>
+        <view class="sub">{{item.meta}}</view>
+        <view class="excerpt {{item.open ? '' : 'short'}}">{{item.text}}</view>
+        <view class="sub excerpt {{item.open ? '' : 'short'}}" wx:if="{{item.result}}">{{item.result}}</view>
+        <block wx:if="{{item.open}}">
+          <view wx:if="{{item.state === 'unknown'}}" class="sub note">未收到明确结果，请先到电脑核实，避免重复操作。</view>
+          <view wx:if="{{item.clipped}}" class="sub note">内容较长，仅预览前 12000 字，可复制全文。</view>
+          <view class="tools">
+            <text wx:if="{{item.unread}}" data-key="{{item.key}}" catchtap="read">标为已读</text>
+            <text wx:if="{{section === 1}}" data-key="{{item.key}}" catchtap="star">{{item.starred ? '取消收藏' : '收藏'}}</text>
+            <text data-key="{{item.key}}" catchtap="copy">复制全文</text>
+          </view>
+        </block>
+      </view>
+      <view class="btn-ghost" wx:if="{{more}}" bindtap="more">加载更多</view>
+      <view class="sub note">仅显示本机上当前电脑的记录。{{section === 0 ? '一次提问计一项任务，已完成表示已收到最终回复，不代表回复内容已经验证。' : '长按对话里的消息也可以收藏或重新编辑。'}}</view>
+    </block>
+  </scroll-view>
+</view>

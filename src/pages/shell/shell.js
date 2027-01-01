@@ -1,6 +1,7 @@
 var relay = require('../../utils/relay.js');
 var net = require('../../utils/net.js');
 var link = require('../../utils/link.js');
+var work = require('../../utils/work.js');
 
 var LABELS = { gitbash: 'Git Bash', cmd: 'CMD', powershell: 'PowerShell' };
 
@@ -103,6 +104,7 @@ Page({
     }
     var self = this;
     this.setData({ shell: sh, hint: '正在切换…' });
+    var space = work.space();
     var sid = 's' + Date.now().toString(36) + Math.floor(Math.random() * 100).toString(36);
     wx.setStorageSync('kc_shell', sh);
     // 和终端页同一口径：先真判链路，局域网不通就回落云端，别只看地址填没填
@@ -111,6 +113,7 @@ Page({
       if (st.mode === 'lan') return net.lanRequest('/shell', 'POST', { shell: sh, sid: sid });
       return relay.termOperation('shell', sid, { shell: sh });
     }).then(function () {
+      if (space !== work.space()) return;
       self.setData({ hint: '已切到 ' + (LABELS[sh] || sh) });
       self.openTerminal(sid);
     }).catch(function (err) {
@@ -121,11 +124,11 @@ Page({
 
   // 建一个终端窗口并进去（和首页「新建窗口」同一套 sid 规则）
   openTerminal: function (sid) {
-    var s = wx.getStorageSync('kc_sessions');
-    if (!Array.isArray(s)) s = [];
+    var space = work.space();
+    var s = work.tabs(space);
     var n = s.filter(function (x) { return x.type === 'terminal'; }).length + 1;
     s.push({ type: 'terminal', id: sid, title: '终端 ' + n });
-    wx.setStorageSync('kc_sessions', s);
+    if (!work.setTabs(space, s)) return;
     wx.redirectTo({ url: '/pages/terminal/terminal?sid=' + sid });
   },
 

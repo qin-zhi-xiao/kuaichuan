@@ -37,6 +37,11 @@
     },
     {
       "type": "dir",
+      "name": "pages/tasks",
+      "parent": "pages"
+    },
+    {
+      "type": "dir",
       "name": "pages/terminal",
       "parent": "pages"
     },
@@ -95,6 +100,11 @@
     {
       "type": "file",
       "name": "utils/user.js",
+      "parent": "utils"
+    },
+    {
+      "type": "file",
+      "name": "utils/work.js",
       "parent": "utils"
     },
     {
@@ -222,6 +232,26 @@
       "type": "file",
       "name": "pages/shell/shell.wxss",
       "parent": "pages/shell"
+    },
+    {
+      "type": "file",
+      "name": "pages/tasks/tasks.js",
+      "parent": "pages/tasks"
+    },
+    {
+      "type": "file",
+      "name": "pages/tasks/tasks.json",
+      "parent": "pages/tasks"
+    },
+    {
+      "type": "file",
+      "name": "pages/tasks/tasks.wxml",
+      "parent": "pages/tasks"
+    },
+    {
+      "type": "file",
+      "name": "pages/tasks/tasks.wxss",
+      "parent": "pages/tasks"
     },
     {
       "type": "file",

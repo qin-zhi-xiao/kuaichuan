@@ -3,6 +3,8 @@
 **/.cloudbase-apikey
 *.key
 *.pem
+*.dpapi
+output/imagegen/
 key.json
 
 # 浏览器自动化临时配置
@@ -70,6 +72,8 @@ releases/*
 # 构建产物由 releases/ 提供，dist 里的不进版本库
 dist/kuaichuan.exe
 dist/candidate-*/
+dist/edu/
+dist/edu-preview/
 
 # 本地备份与 AI 工作区数据（保留在本机，不进公开仓库）
 *.bak

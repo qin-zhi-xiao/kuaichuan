@@ -3,7 +3,7 @@ var net = require('../../utils/net.js');
 var link = require('../../utils/link.js');
 // 屏幕解析：本文件内联了一份（线上编辑器里新建文件容易把树点乱，先自包含）
 
-var STORE = 'kc_chats';
+var work = require('../../utils/work.js');
 
 // 把「一块 VT 屏幕的文本快照」变成对话流 + 待确认项。
 //
@@ -172,7 +172,6 @@ function extractFiles(text) {
   }
   return out;
 }
-var SID_SEQ = 1;
 
 // 对话内调控：直接读写当前 Agent 的原生配置，用的仍是 agentcfg 页同一套接口
 // （agent_profiles / profile_read / profile_write），只是摆到了对话页上。
@@ -229,7 +228,8 @@ Page({
     online: false,
     bound: false,
     deviceName: '',
-    sessions: [],
+    archived: false,
+    chatRows: [],
     currentId: '',
     currentAgent: '',
     messages: [],
@@ -293,55 +293,51 @@ Page({
   },
 
   onLoad: function (options) {
-    var tabSid = (options && options.sid) || '';
-    var saved = wx.getStorageSync(STORE) || [];
-    var pick = null;
-    // 标签带 sid 时，优先打开「和这个标签同一个 id」的对话。
-    // 以前不管点哪个 Agent 标签都只显示 saved[0]，
-    // 所以多个标签看起来是同一个窗口 —— 那才是「任务栏摆设」。
-    if (tabSid) {
-      for (var i = 0; i < saved.length; i++) {
-        if (saved[i].id === tabSid) { pick = saved[i]; break; }
-      }
-      if (!pick) {
-        // 这个标签是新的：给它建一条对话，id 就用标签的 sid
-        pick = { id: tabSid, agent: '', preview: '', messages: [] };
-        saved = saved.concat([pick]);
-        wx.setStorageSync(STORE, saved);
-      }
-    } else {
-      pick = saved[0] || null;
-    }
-    this.setData({ sid: tabSid || 'a1' });
-    if (pick) {
-      this.setData({
-        sessions: saved,
-        currentId: pick.id,
-        currentAgent: pick.agent || '',
-        messages: pick.messages || []
-      });
-    } else {
-      this.setData({ sessions: saved });
-    }
+    var self = this;
+    var sid = (options && options.sid) || 'a1';
+    this._space = work.space();
+    var tab = work.find(work.tabs(this._space), sid);
+    var id = (tab && tab.chatId) || sid;
+    this.setData({ sid:sid });
+    this._unwatchChats = work.watch(this._space, function (kind) {
+      if (kind === 'chats' && !self._hidden) self.refreshChats();
+    });
+    var target = work.find(work.chats(this._space), id);
+    if (target && !target.archived) this.selectChat(id);
+    else this.newChatFor('', target ? work.uid() : id);
     // 先用本地存储里的绑定痕迹顶上顶栏（「名字 · 离线」），不等云端/电脑端检测
     var ls = link.localState();
     if (ls.bound) {
       this.setData({ bound: true, deviceName: this.data.deviceName || ls.name || ls.code });
     }
-    this.loadAgents();
-    this.loadCtrl();
   },
 
-  onHide: function () { this.stopBusyTimer(); this._clearTimer(); this.stopOnlineWatch(); },
-  onUnload: function () { this.stopBusyTimer(); this._clearTimer(); this.stopOnlineWatch(); },
+  onHide: function () {
+    this._hidden = true;
+    if (this._blur) this._blur();
+    this.flushDraft();
+    this.stopBusyTimer();
+    this._clearTimer();
+    this.stopOnlineWatch();
+    if (this._stream) this.endStream(null, 'unknown');
+  },
+  onUnload: function () {
+    this.onHide();
+    if (this._unwatchChats) this._unwatchChats();
+  },
 
   onShow: function () {
+    if (this._space !== work.space()) return wx.redirectTo({url:'/pages/index/index'});
+    this._hidden = false;
+    this._blur = work.focus(this._space, this.data.currentId);
+    this.refreshChats();
+    work.markRead(this._space, this.data.currentId);
     this.loadAgents();
     this.refreshMode();
     this.refreshPush();
     this.loadCtrl();
     this.startOnlineWatch();
-    // 切走再回来：接着读屏幕（智能体在电脑那边没停）
+    if (this.data.ptyOn) this.setData({ptyHint:'事件流已暂停，未收到结果的任务请核实'});
   },
 
   // 页面开着时每 10 秒复核一次在线状态：电脑退出后顶栏自动翻「离线」，
@@ -669,32 +665,59 @@ Page({
   },
 
   // ---- 会话 ----
-  persist: function () {
-    var s = this.data.sessions;
-    for (var i = 0; i < s.length; i++) {
-      if (s[i].id === this.data.currentId) {
-        s[i].messages = this.data.messages;
-        var last = this.data.messages[this.data.messages.length - 1];
-        s[i].preview = last ? last.text.slice(0, 20) : '';
+  refreshChats: function () {
+    var rows = work.chats(this._space);
+    var chat = work.find(rows, this.data.currentId);
+    var archived = this.data.archived;
+    var visible = rows.filter(function (c) { return !!c.archived === archived; });
+    visible.sort(function (a,b) { return Number(!!b.pinned) - Number(!!a.pinned); });
+    var patch = {chatRows:visible.map(function (c) {
+      return {id:c.id, name:c.title || c.agent || '新对话', pinned:!!c.pinned,
+        unread:c.messages.some(function (m) { return m.task && m.task.unread; }),
+        preview:c.draft ? '[草稿] ' + c.draft.slice(0,30) : c.preview};
+    })};
+    if (chat) {
+      patch.messages = chat.messages;
+      patch.busy = !!work.running(chat);
+      if (patch.busy && !this._busyTimer && !this._hidden) {
+        this.startBusyTimer(chat.messages.filter(function (m) { return m.task; }).pop().task.start);
       }
+      if (!patch.busy) this.stopBusyTimer();
     }
-    this.setData({ sessions: s });
-    wx.setStorageSync(STORE, s);
+    this.setData(patch);
   },
 
-  newChatFor: function (agentName) {
-    var id = 's' + (SID_SEQ++) + '_' + Date.now();
-    var sess = { id: id, agent: agentName, preview: '', messages: [] };
-    var list = [sess].concat(this.data.sessions);
-    this.setData({
-      sessions: list,
-      currentId: id,
-      currentAgent: agentName,
-      messages: [],
-      drawerOpen: false
-    });
-    wx.setStorageSync(STORE, list);
+  flushDraft: function () {
+    clearTimeout(this._draftTimer);
+    if (!this._draftDirty) return true;
+    var text = this.data.draft;
+    if (!work.saveDraft(this._space, this.data.currentId, text)) return false;
+    this._draftDirty = false;
+    return true;
+  },
+  selectChat: function (id) {
+    if (this._stream || !this.flushDraft()) return;
+    var chat = work.find(work.chats(this._space), id);
+    if (!chat || chat.archived) return;
+    var tabs = work.tabs(this._space);
+    var tab = work.find(tabs, this.data.sid);
+    if (tab && tab.chatId !== id) {
+      tab.chatId = id;
+      work.setTabs(this._space, tabs);
+    }
+    this.stopBusyTimer();
+    this._blur = work.focus(this._space, id);
+    this.setData({currentId:id, currentAgent:chat.agent, draft:chat.draft || '', archived:false,
+      busySec:0, busyText:'等待回复…', drawerOpen:false, pickerOpen:false});
+    work.markRead(this._space, id);
+    this.refreshChats();
     this.loadCtrl();
+    this.scrollEnd();
+  },
+  newChatFor: function (agentName, id) {
+    if (this._stream || !this.flushDraft()) return;
+    id = id || work.uid();
+    if (work.edit(this._space, id, function (c) { c.agent = agentName; }, true)) this.selectChat(id);
   },
 
   newChat: function () {
@@ -709,27 +732,91 @@ Page({
   },
 
   switchChat: function (e) {
+    if (this.data.archived) return this.chatMenu(e);
+    this.selectChat(e.currentTarget.dataset.id);
+  },
+  toggleArchive: function () {
+    this.setData({archived:!this.data.archived});
+    this.refreshChats();
+  },
+  chatMenu: function (e) {
+    var self = this;
     var id = e.currentTarget.dataset.id;
-    var s = null;
-    for (var i = 0; i < this.data.sessions.length; i++) {
-      if (this.data.sessions[i].id === id) s = this.data.sessions[i];
+    var c = work.find(work.chats(this._space), id);
+    if (!c || !this.flushDraft()) return;
+    function change(fn) { return work.edit(self._space, id, fn); }
+    function afterRemoval() {
+      if (self.data.currentId !== id) return;
+      var next = work.chats(self._space).filter(function (x) { return !x.archived; })[0];
+      if (next) self.selectChat(next.id);
+      else self.newChatFor('');
     }
-    if (!s) return;
-    this.setData({
-      currentId: id,
-      currentAgent: s.agent,
-      messages: s.messages || [],
-      drawerOpen: false
+    wx.showActionSheet({
+      itemList:['重命名',c.pinned ? '取消置顶' : '置顶',c.archived ? '恢复对话' : '归档','删除本地对话'],
+      success:function (r) {
+        if (r.tapIndex === 0) {
+          wx.showModal({title:'重命名对话', editable:true, content:c.title || c.agent,
+            placeholderText:'最多 30 个字', success:function (v) {
+              var name = String(v.content || '').trim().slice(0,30);
+              if (v.confirm && name) change(function (x) { x.title = name; });
+            }});
+        } else if (r.tapIndex === 1) {
+          change(function (x) { x.pinned = !x.pinned; });
+        } else if (work.running(c)) {
+          wx.showToast({title:'请等本轮回复结束',icon:'none'});
+        } else if (r.tapIndex === 2) {
+          if (change(function (x) { x.archived = !x.archived; }) && !c.archived) afterRemoval();
+        } else if (r.tapIndex === 3) {
+          wx.showModal({title:'删除本地对话？',content:'这条对话的消息、收藏、草稿和任务记录都将删除，无法恢复。',
+            confirmText:'删除',success:function (v) {
+              if (v.confirm && work.remove(self._space,id)) afterRemoval();
+            }});
+        }
+      }
     });
-    this.loadCtrl();
-    this.scrollEnd();
+  },
+  messageMenu: function (e) {
+    var self = this;
+    var id = this.data.currentId;
+    var msg = work.find(this.data.messages,e.currentTarget.dataset.id);
+    if (!msg) return;
+    var actions = ['复制',msg.starred ? '取消收藏' : '收藏'];
+    if (msg.role === 'me') actions.push('重新编辑');
+    wx.showActionSheet({itemList:actions, success:function (r) {
+      if (r.tapIndex === 0) wx.setClipboardData({data:msg.text});
+      if (r.tapIndex === 1) work.edit(self._space,id,function (c) {
+        var m = work.find(c.messages,msg.id);
+        if (m) m.starred = !m.starred;
+      });
+      if (r.tapIndex === 2) {
+        function useDraft() {
+          if (self.data.currentId === id) self.onInput({detail:{value:msg.text}});
+        }
+        if (!self.data.draft) return useDraft();
+        wx.showModal({title:'替换当前草稿？',content:'只放入输入框，不会发送。',success:function (v) {
+          if (v.confirm) useDraft();
+        }});
+      }
+    }});
+  },
+  showHistory: function () {
+    this.closeDrawer();
+    wx.navigateTo({url:'/pages/tasks/tasks?history=1'});
   },
 
-  openDrawer: function () { this.setData({ drawerOpen: true }); },
+  openDrawer: function () {
+    if (this._stream) return wx.showToast({title:'本轮事件流结束后再切换',icon:'none'});
+    this.flushDraft();
+    this.refreshChats();
+    this.setData({ drawerOpen: true });
+  },
   closeDrawer: function () { this.setData({ drawerOpen: false }); },
 
   // ---- 智能体 ----
-  openPicker: function () { this.setData({ pickerOpen: true }); },
+  openPicker: function () {
+    if (this._stream) return wx.showToast({title:'本轮事件流结束后再切换',icon:'none'});
+    this.setData({ pickerOpen: true });
+  },
   closePicker: function () { this.setData({ pickerOpen: false }); },
 
   pickAgent: function (e) {
@@ -744,18 +831,15 @@ Page({
     var hl = e.currentTarget.dataset.headless || '0';
     this.setData({ pickerOpen: false });
     this.rememberAgent(name, exe, hl);
-    // 换成该智能体最近一个会话，没有就新建
-    for (var i = 0; i < this.data.sessions.length; i++) {
-      if (this.data.sessions[i].agent === name) {
-        this.setData({
-          currentId: this.data.sessions[i].id,
-          currentAgent: name,
-          messages: this.data.sessions[i].messages || []
-        });
-        this.loadCtrl();
-        this.scrollEnd();
-        return;
-      }
+    // 新标签第一次选智能体时保留自己的对话和草稿，不复用别的窗口。
+    if (!this.data.currentAgent && this.data.currentId) {
+      if (work.edit(this._space, this.data.currentId, function (c) { c.agent = name; })) this.selectChat(this.data.currentId);
+      return;
+    }
+    if (name === this.data.currentAgent) return;
+    var saved = work.chats(this._space);
+    for (var i = 0; i < saved.length; i++) {
+      if (!saved[i].archived && saved[i].agent === name) return this.selectChat(saved[i].id);
     }
     this.newChatFor(name);
   },
@@ -804,9 +888,10 @@ Page({
   // 发一条给电脑端；事件流模式下由 send() 调这里
   agentRun: function (text) {
     var self = this;
+    var job = this._stream;
     this._ev = 0;
     // 不带 --resume，改用「最近几条对话 + 这句」当一次 prompt，效果一样更好预测
-    var msgs = this.data.messages || [];
+    var msgs = this.data.messages.slice(0,-1);
     var ctx = [];
     for (var i = Math.max(0, msgs.length - 6); i < msgs.length; i++) {
       if (msgs[i].role === 'me') ctx.push('我：' + msgs[i].text);
@@ -815,16 +900,16 @@ Page({
     var prompt = ctx.length ? ('前面的对话：\n' + ctx.join('\n') + '\n\n现在回答这个：' + text) : text;
     this.setData({ ptyHint: '正在跑…' });
     net.lanRequest('/agent/run', 'POST', { text: prompt }).then(function (r) {
+      if (self._stream !== job) return;
       if (!r || !r.ok) {
-        self.pushAi('（没能启动：' + ((r && r.error) || '电脑端没响应') + '）');
-        self.setData({ ptyHint: '' });
+        self.endStream('没能启动：' + ((r && r.error) || '电脑端没响应'), 'failed');
         return;
       }
       self.startEvPoll();
     }).catch(function (err) {
+      if (self._stream !== job) return;
       var msg = (err && (err.message || err.errMsg)) || '未知错误';
-      self.pushAi('（发送失败：' + msg + '）');
-      self.setData({ ptyHint: '' });
+      self.endStream('未能确认启动：' + msg, 'unknown');
     });
   },
 
@@ -836,23 +921,23 @@ Page({
 
   evTick: function () {
     var self = this;
+    var job = this._stream;
+    if (!job || this._reading === job) return;
+    this._reading = job;
     net.lanRequest('/agent/events?since=' + this._ev, 'GET').then(function (r) {
-      if (!r || !r.ok) return;
+      if (job !== self._stream) return;
+      if (!r || !r.ok) return self.endStream('未能读取任务结果', 'unknown');
       if (r.now) self._ev = r.now;
       var evs = r.events || [];
-      for (var i = 0; i < evs.length; i++) {
+      for (var i = 0; i < evs.length && self._stream === job; i++) {
         var o = null;
         try { o = JSON.parse(evs[i].line); } catch (e) { continue; }
         self.onAgentEvent(o);
       }
-      if (!r.busy && evs.length === 0 && self.data.ptyHint === '正在跑…') {
-        self._clearTimer();
-        self.setData({ ptyHint: '已接管 ' + (self.data.currentAgent || '') + ' · 事件流' });
-      }
-      if (!r.busy && evs.length > 0 && self.data.ptyHint !== '') {
-        // 这一轮已经收完（result 之后），停掉轮询
-      }
-    }).catch(function () {});
+      if (!r.busy && !evs.length) self.endStream(null, 'unknown');
+    }).catch(function () {
+      if (job === self._stream) self.endStream('连接中断，结果待核实', 'unknown');
+    }).then(function () { if (self._reading === job) self._reading = null; });
   },
 
   onAgentEvent: function (o) {
@@ -868,9 +953,8 @@ Page({
     if (o.type === 'result') {
       var txt = o.result || '';
       var last = this.data.messages[this.data.messages.length - 1];
-      if (txt && (!last || last.text !== txt)) this.pushAi(txt);
-      this._clearTimer();
-      this.setData({ ptyHint: '已接管 ' + (this.data.currentAgent || '') + ' · 事件流' });
+      var failed = o.is_error || /^error/.test(o.subtype || '');
+      this.endStream(last && last.role === 'ai' && last.text === txt ? null : txt, failed ? 'failed' : 'done');
       return;
     }
     if (o.type === 'stderr' && o.text) {
@@ -887,19 +971,22 @@ Page({
 
   pushAi: function (text) {
     var t = String(text || '').trim();
-    if (!t) return;
-    var msgs = this.data.messages.concat([{
-      id: 'e' + Date.now() + Math.floor(Math.random() * 1000),
-      role: 'ai',
-      text: t,
-      time: nowTime()
-    }]);
-    if (msgs.length > 120) msgs = msgs.slice(msgs.length - 120);
-    this.setData({ messages: msgs });
+    if (!t || !this._stream) return;
+    work.record(this._stream, {role:'ai', text:t, time:nowTime()});
     this.scrollEnd();
   },
 
+  endStream: function (text, state) {
+    var job = this._stream;
+    if (!job) return;
+    this._clearTimer();
+    this._stream = null;
+    this.fillReply(job, text, state);
+    if (!this._hidden) this.setData({ptyHint:state === 'done' ? '已收到结果' : '请查看任务记录'});
+  },
+
   stopPty: function () {
+    this.endStream('已停止跟踪，请在电脑上核实结果', 'unknown');
     this._clearTimer();
     this._ev = 0;
     if (net.getLanHost()) net.lanRequest('/agent/stop', 'POST', {}).catch(function () {});
@@ -935,12 +1022,18 @@ Page({
   },
 
   // ---- 发送 ----
-  onInput: function (e) { this.setData({ draft: e.detail.value }); },
+  onInput: function (e) {
+    var self = this;
+    this.setData({ draft: e.detail.value });
+    this._draftDirty = true;
+    clearTimeout(this._draftTimer);
+    this._draftTimer = setTimeout(function () { self.flushDraft(); }, 400);
+  },
 
   send: function () {
     var self = this;
     var text = (this.data.draft || '').trim();
-    if (!text) return;
+    if (!text || !this._space || this.data.busy || this._space !== work.space()) return;
     // 离线不发送：顶栏已经显示「离线」，这里明说并触发一次复核
     if (!this.data.online) {
       wx.showToast({ title: this.data.bound ? '电脑离线，先启动 kuaichuan.exe' : '还没连上电脑', icon: 'none', duration: 2000 });
@@ -952,83 +1045,66 @@ Page({
       return;
     }
     if (!this.data.currentId) this.newChatFor(this.data.currentAgent);
+    var job = work.begin(this._space, this.data.currentId, text, nowTime());
+    if (!job) return;
+    clearTimeout(this._draftTimer);
+    this._draftDirty = false;
+    this.setData({draft:'', busy:true, busySec:0, busyText:'等待回复…'});
+    this.scrollEnd();
 
     // 接管模式：一条消息 = 一次 claude -p 调用，回答从事件流里读
     if (this.data.ptyOn) {
-      var mine = { id: 'm' + Date.now(), role: 'me', text: text, time: nowTime() };
-      this.setData({ messages: this.data.messages.concat([mine]), draft: '' });
-      this.scrollEnd();
+      this._stream = job;
       this.agentRun(text);
       return;
     }
 
-    var msg = { id: 'm' + Date.now(), role: 'me', text: text, time: nowTime() };
-    var list = this.data.messages.concat([msg]).concat([
-      { id: 'r' + Date.now(), role: 'ai', text: '', time: '' }
-    ]);
-    this.setData({ messages: list, draft: '', busy: true, anchor: 'end', busySec: 0, busyText: '对方正在输入…' });
-    this.startBusyTimer();
-    this.persist();
-
     // 自动分流：同一局域网走本地直连，否则走云端中转
     var exe = (this.exeMap && this.exeMap[this.data.currentAgent]) || this.data.currentAgent;
-    relay.agentAsk(this.data.currentAgent, exe, text).then(function (r) {
+    return relay.agentAsk(this.data.currentAgent, exe, text).then(function (r) {
       if (!r || !r.ok) {
-        self.fillReply('（发送失败：' + ((r && r.error) || '未知错误') + '）');
+        self.fillReply(job, '发送失败：' + ((r && r.error) || '未知错误'), 'failed');
         return;
       }
-      self.setData({ modeLabel: r.mode === 'lan' ? '局域网直连' : '云端中转' });
+      if (!self._hidden && self.data.currentId === job.chat) self.setData({ modeLabel: r.mode === 'lan' ? '局域网直连' : '云端中转' });
       if (r.mode === 'lan') {
         // 本地一次就拿到答案，不用轮询
-        self.fillReply(r.reply);
-      } else {
-        self.pollAgent(r.id);
-      }
+        self.fillReply(job, r.reply || '（没有输出）', 'done');
+      } else if (r.id) self.pollAgent(r.id, job);
+      else self.fillReply(job, '没有收到任务编号', 'unknown');
     }).catch(function (err) {
-      self.fillReply('（发送失败：' + (err && err.message ? err.message : err) + '）');
+      var reason = (err && err.message) || '未知错误';
+      var uncertain = /超时|timeout|断开|网络|request:fail/i.test(reason);
+      self.fillReply(job, (uncertain ? '结果待核实：' : '发送失败：') + reason, uncertain ? 'unknown' : 'failed');
     });
   },
 
-  pollAgent: function (id) {
+  pollAgent: function (id, job) {
     var self = this;
-    var tries = 0;
-    var timer = setInterval(function () {
-      tries++;
+    var until = Date.now() + 180000;
+    function poll() {
+      if (job.space !== work.space() || Date.now() >= until) {
+        return self.fillReply(job, '未收到结果，请核实电脑端状态', 'unknown');
+      }
       relay.agentResult(id).then(function (r) {
         var doc = (r && r.doc) || {};
         if (doc.status === 'done') {
-          clearInterval(timer);
-          self.fillReply((doc.reply || '').trim() || '（没有输出）');
-        } else if (tries > 360) {
-          clearInterval(timer);
-          self.fillReply('（超时，电脑端没有回应）');
-        }
-      }).catch(function () {});
-    }, 500);
-  },
-
-  pollResult: function (recId, myId) {
-    var self = this;
-    var tries = 0;
-    var timer = setInterval(function () {
-      tries++;
-      var r = relay.getRecord(recId);
-      if (r && (r.status === 'done' || r.status === 'error' || r.status === 'timeout')) {
-        clearInterval(timer);
-        var out = (r.stdout || '').trim() || (r.stderr || '').trim() || '（没有输出）';
-        self.fillReply(out);
-      } else if (tries > 60) {
-        clearInterval(timer);
-        self.fillReply('（超时，电脑端没有回应）');
-      }
-    }, 1000);
+          self.fillReply(job, (doc.reply || '').trim() || '（没有输出）', 'done');
+        } else if (doc.status === 'error' || doc.status === 'failed') {
+          self.fillReply(job, doc.error || '任务失败', 'failed');
+        } else if (doc.status === 'timeout') {
+          self.fillReply(job, '等待超时，请核实电脑端状态', 'unknown');
+        } else setTimeout(poll, 500);
+      }, function () { setTimeout(poll, 1500); });
+    }
+    setTimeout(poll, 500);
   },
 
   // 跑起来的时候显示已耗时，让人知道它没死
-  startBusyTimer: function () {
+  startBusyTimer: function (start) {
     var self = this;
     this.stopBusyTimer();
-    var t0 = Date.now();
+    var t0 = start || Date.now();
     this._busyTimer = setInterval(function () {
       var sec = Math.floor((Date.now() - t0) / 1000);
       self.setData({
@@ -1045,19 +1121,17 @@ Page({
     }
   },
 
-  fillReply: function (text) {
-    this.stopBusyTimer();
-    var files = extractFiles(text);
-    var msgs = this.data.messages.slice();
-    if (msgs.length && msgs[msgs.length - 1].role === 'ai') {
-      msgs[msgs.length - 1].text = text;
-      msgs[msgs.length - 1].time = nowTime();
-      msgs[msgs.length - 1].files = files;
-    } else {
-      msgs.push({ id: 'a' + Date.now(), role: 'ai', text: text, time: nowTime(), files: files });
+  fillReply: function (job, text, state) {
+    var visible = !this._hidden && this.data.currentId === job.chat && job.space === work.space();
+    var message = text ? {role:'ai', text:String(text), time:nowTime(), files:extractFiles(text)} : null;
+    var saved = work.record(job, message, state);
+    if (!visible) return;
+    if (!saved) {
+      this.refreshChats();
+      if (message) this.setData({messages:this.data.messages.concat([message])});
+      return;
     }
-    this.setData({ messages: msgs, busy: false, busySec: 0 });
-    this.persist();
+    if (state !== 'done') wx.showToast({title:state === 'failed' ? '任务失败' : '任务结果待核实',icon:'none'});
     this.scrollEnd();
   },
 
@@ -1065,6 +1139,7 @@ Page({
     var self = this;
     this.setData({ anchor: '' });
     setTimeout(function () {
+      if (self._hidden) return;
       var msgs = self.data.messages;
       self.setData({ anchor: msgs.length ? 'end' : '' });
     }, 60);

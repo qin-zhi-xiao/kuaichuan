@@ -62,6 +62,19 @@ for (const f of top) check('模块已接入 main.rs: ' + f, mods.has(f.slice(0, 
 // --- 5. 打包脚本默认 Label 跟着版本走 ---
 check('打包脚本默认版本', /Label\s*=\s*'([^']+)'/.exec(read('tools/package-candidate.ps1'))?.[1] === version);
 
+// The miniapp has its own build number; only its desktop download tracks Cargo.
+const pageVersion = (page, key) => new RegExp(`\\b${key}:\\s*'([^']+)'`)
+  .exec(read('src', 'pages', page, page + '.js'))?.[1];
+const build = pageVersion('index', 'build');
+check('首页与账号页小程序版本一致', build && build === pageVersion('account', 'version'), build);
+check('小程序下载页电脑端版本', /var ver = '([^']+)'/.exec(read('src/pages/pc/pc.js'))?.[1] === version);
+const canonical = read('tools/start-candidate.cmd').replace(/\r\n/g, '\n');
+for (const file of ['releases/启动快传.cmd', 'releases/start-kuaichuan.cmd', 'dist/launch.cmd']) {
+  const script = read(file).replace(/\r\n/g, '\n');
+  check('原生启动 ' + file, !/set\s+\/p|--code\b|--app=|https?:\/\//i.test(script)
+    && (file.startsWith('dist/') || script === canonical));
+}
+
 // --- 输出 ---
 for (const r of results) console.log((r.ok ? 'OK   ' : 'FAIL ') + r.name + (r.detail ? '  -> ' + r.detail : ''));
 const bad = results.filter((r) => !r.ok);

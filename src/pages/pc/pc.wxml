@@ -1,83 +1,59 @@
-<!-- 电脑端说明页：第一次打开的人会卡在「没有电脑」，这页把缺少的那块补上 -->
 <view class="page">
   <view class="inner top">
-  <view class="stack">
-    <view class="row" style="justify-content:flex-start;align-items:center;margin-bottom:var(--sp-1)">
-      <view class="btn-ghost" style="min-width:0;padding:10rpx 22rpx" bindtap="back">‹ 返回</view>
-    </view>
-
-    <view class="title-lg">电脑端</view>
-    <view class="sub" style="text-align:center;margin-top:var(--sp-3)">
-      手机只是遥控器。真正执行命令、跑 AI 智能体的，是电脑上那个程序。
-    </view>
-
-    <view class="pc-card" style="margin-top:var(--fs-base)">
+    <view class="stack pc-stack">
       <view class="row">
-        <text class="title-md">kuaichuan.exe</text>
-        <text class="sub mono" style="font-size:var(--fs-xs)">单文件</text>
+        <view class="btn-ghost pc-back" bindtap="back">‹ 返回</view>
+        <text class="sub">Windows 10 / 11 · 64 位</text>
       </view>
-      <view class="sub" style="margin-top:var(--sp-2);line-height:1.8">
-        476 KB，不依赖任何运行时 —— 不用装 Node、Python 或 .NET。
-        Windows 10 / 11 双击即用。
+
+      <view class="title-lg pc-title">快传电脑端</view>
+      <view class="sub pc-center">在你自己的电脑上运行，手机就能与它配对。</view>
+      <view class="box pc-download">
+        <view class="row">
+          <text class="title-md">Windows 版</text>
+          <text class="mono pc-ver">v{{ver}}</text>
+        </view>
+        <view class="sub pc-note">复制链接，发到电脑上，用浏览器下载 ZIP。</view>
+        <view class="btn-primary pc-copy" bindtap="copyDl">复制下载链接</view>
+        <view class="pc-more" bindtap="toggleAddress">{{showAddress ? '收起地址' : '查看下载地址和源码'}}</view>
+        <view wx:if="{{showAddress}}" class="pc-address">
+          <view class="sub">下载地址</view>
+          <text class="mono pc-url" user-select="{{true}}">{{dl}}</text>
+          <view class="sub">源码仓库</view>
+          <text class="mono pc-url" user-select="{{true}}">{{repo}}</text>
+          <view class="btn-ghost" bindtap="copyRepo">复制仓库地址</view>
+        </view>
       </view>
-    </view>
 
-    <view class="sec-title">电脑端实际长这样</view>
-    <view class="pc-shot">
-      <view class="pc-img"></view>
-      <view class="sub" style="font-size:var(--fs-xs);margin-top:var(--sp-2);text-align:center">
-        双击 exe 后浏览器自动弹出的本地控制台（实机截图）
+      <view class="sec-title">第一次连接</view>
+      <view class="box">
+        <view class="pc-step">
+          <text class="pc-num">1</text>
+          <view class="pc-txt">
+            <view class="pc-step-t">解压并打开 kuaichuan.exe</view>
+            <view class="sub pc-note">解压到自己的文件夹，双击程序。快传会打开本机控制台，无需安装。</view>
+          </view>
+        </view>
+        <view class="pc-step">
+          <text class="pc-num">2</text>
+          <view class="pc-txt">
+            <view class="pc-step-t">在「设备概览」找两个码</view>
+            <view class="pc-codes">
+              <view class="pc-code"><text>设备配对码</text><text class="mono">••• •••</text></view>
+              <view class="pc-code"><text>动态确认码</text><text class="mono">••• •••</text></view>
+            </view>
+            <view class="sub pc-note">显示「正在确认」时请稍候。显示「已完成绑定」时，直接在手机设备列表选择这台电脑。</view>
+          </view>
+        </view>
+        <view class="pc-step">
+          <text class="pc-num">3</text>
+          <view class="pc-txt">
+            <view class="pc-step-t">回到手机，选择「云端添加」</view>
+            <view class="sub pc-note">返回「配置连接」，点「添加设备 → 云端添加」，输入两个码后点「连接」。不要把码发给别人。</view>
+          </view>
+        </view>
       </view>
+      <view class="sub pc-foot">需要保持连接时，请最小化电脑端窗口。关闭窗口会退出快传。</view>
     </view>
-
-    <view class="sec-title">三步跑起来</view>
-
-    <view class="pc-step">
-      <text class="pc-num">1</text>
-      <view class="pc-txt">
-        <view class="pc-step-t">下载并双击 kuaichuan.exe</view>
-        <view class="sub" style="font-size:var(--fs-sm);margin-top:var(--sp-1)">放哪个目录都行，不需要安装</view>
-      </view>
-    </view>
-
-    <view class="pc-step">
-      <text class="pc-num">2</text>
-      <view class="pc-txt">
-        <view class="pc-step-t">看浏览器里弹出的本地控制台</view>
-        <view class="sub" style="font-size:var(--fs-sm);margin-top:var(--sp-1)">上面写着配对码和本机地址</view>
-      </view>
-    </view>
-
-    <view class="pc-step">
-      <text class="pc-num">3</text>
-      <view class="pc-txt">
-        <view class="pc-step-t">回小程序「添加设备」，填配对码</view>
-        <view class="sub" style="font-size:var(--fs-sm);margin-top:var(--sp-1)">同一 WiFi 走局域网直连，不同网络走云端中转</view>
-      </view>
-    </view>
-
-    <view class="sec-title">从哪里下载</view>
-
-    <view class="pc-card">
-      <view class="sub" style="font-size:var(--fs-sm)">源码与发行版（公开仓库，可自行编译核对）</view>
-      <view class="pc-url mono">{{repo}}</view>
-      <view class="btn-ghost" style="margin-top:var(--sp-3)" bindtap="copyRepo">复制仓库地址</view>
-    </view>
-
-    <view class="pc-card">
-      <view class="sub" style="font-size:var(--fs-sm)">Windows 发行包（zip，含 exe 与启动脚本）</view>
-      <view class="pc-url mono">{{dl}}</view>
-      <view class="btn-ghost" style="margin-top:var(--sp-3)" bindtap="copyDl">复制下载地址</view>
-    </view>
-
-    <view class="sec-title">关于它</view>
-    <view class="sub" style="font-size:var(--fs-sm);line-height:1.85">
-      电脑端用 Rust 标准库写成，不引第三方库；启动后 3 秒内自动探测本机装了哪些 AI 智能体。
-      配对码 + 设备令牌双重验证，未绑定的电脑除配对接口外一律拒绝；配置文件里的密钥读取时打码，明文不出本机。
-    </view>
-
-    <view class="pc-foot mono">{{exeLine}}</view>
-    <view style="height:40rpx"></view>
-  </view>
   </view>
 </view>

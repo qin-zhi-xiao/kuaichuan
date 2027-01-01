@@ -5,6 +5,7 @@
     "pages/shell/shell",
     "pages/terminal/terminal",
     "pages/agent/agent",
+    "pages/tasks/tasks",
     "pages/account/account",
     "pages/agentcfg/agentcfg",
     "pages/pc/pc"
