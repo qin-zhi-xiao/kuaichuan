@@ -45,10 +45,10 @@
 
     <block wx:elif="{{addMode === 'lan'}}">
       <view class="sub" style="text-align:center;margin-top:var(--sp-3)">
-        填写电脑当前的局域网 IPv4 地址和「设备概览」里的本机端口、设备配对码
+        填写电脑地址（局域网 IP:端口、隧道域名或 IPv6）和「设备概览」里的配对码
       </view>
 
-      <input class="input" style="margin-top:var(--sp-5)" placeholder="电脑地址，例如 192.168.1.10:8765"
+      <input class="input" style="margin-top:var(--sp-5)" placeholder="例如 192.168.1.10:8765 或 https://xxx.hwtunnel.com"
              placeholder-class="input-ph" value="{{lanHost}}" disabled="{{lanTesting}}" bindinput="onLanHost"/>
 
       <input class="input code-input" style="margin-top:var(--sp-3)" placeholder="配对码"

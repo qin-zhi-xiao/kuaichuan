@@ -161,17 +161,51 @@ function isDesktop(res) {
   return !!(res && res.statusCode === 200 && res.data && res.data.ok === true && res.data.app === 'kuaichuan');
 }
 
+// 电脑地址规范化：支持局域网 IPv4:端口、域名[:端口]（内网穿透/隧道）、[IPv6]:端口，
+// 以及显式 http/https（隧道默认是 https）。返回 { base, address }，非法返回 null。
+function parseLanAddress(host) {
+  var raw = String(host || '').trim();
+  if (!raw) return null;
+  var scheme = '';
+  var sm = /^(https?):\/\//i.exec(raw);
+  if (sm) { scheme = sm[1].toLowerCase(); raw = raw.slice(sm[0].length); }
+  raw = raw.replace(/\/+$/, '');
+  if (!raw || /[\/?#@\s]/.test(raw)) return null;
+  var hostPart, port = '';
+  if (raw.charAt(0) === '[') {
+    var m6 = /^\[([0-9a-fA-F:.]+)\](?::(\d{1,5}))?$/.exec(raw);
+    if (!m6 || m6[1].indexOf(':') < 0) return null;
+    hostPart = '[' + m6[1].toLowerCase() + ']';
+    port = m6[2] || '';
+  } else {
+    var m = /^([^:]+)(?::(\d{1,5}))?$/.exec(raw);
+    if (!m) return null;
+    hostPart = m[1];
+    port = m[2] || '';
+    if (!/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(hostPart) || hostPart.indexOf('..') >= 0) return null;
+    var v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostPart);
+    if (v4 && (+v4[1] > 255 || +v4[2] > 255 || +v4[3] > 255 || +v4[4] > 255)) return null;
+  }
+  if (port) {
+    var p = Number(port);
+    if (p < 1 || p > 65535) return null;
+  }
+  var hostport = hostPart + (port ? ':' + port : '');
+  // 保持旧行为：http 地址存纯 host:port（lanBase 自动补 http://）；https 必须带协议保存。
+  var address = scheme === 'https' ? 'https://' + hostport : hostport;
+  return { base: (scheme || 'http') + '://' + hostport, address: address };
+}
+
 // A draft must not affect the saved connection. Check identity and access
 // without creating a terminal or reading its contents.
 function verifyLan(host, token, current) {
-  var address = (host || '').trim().replace(/^http:\/\//i, '').replace(/\/+$/, '');
-  var match = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(address);
-  if (!match || match[1].split('.').some(function (p) { return +p > 255; }) ||
-      Number(match[2]) < 1 || Number(match[2]) > 65535) {
-    return Promise.reject(new Error('请填写电脑的 IPv4 地址和端口，例如 192.168.1.10:8765'));
+  var parsed = parseLanAddress(host);
+  if (!parsed) {
+    return Promise.reject(new Error('请填写电脑地址，例如 192.168.1.10:8765，或 https://xxx.hwtunnel.com / [IPv6]:8765'));
   }
   if (!token) return Promise.reject(new Error('请填写电脑上的设备配对码'));
-  var base = 'http://' + address;
+  var base = parsed.base;
+  var address = parsed.address;
   return probeOne(base).then(function (ok) {
     if (current && !current()) throw new Error('连接信息已更新');
     if (!ok) throw new Error('未找到快传电脑端，请检查地址和 Wi-Fi');
@@ -250,6 +284,7 @@ module.exports = {
   getLanToken: getLanToken,
   setLanToken: setLanToken,
   lanBase: lanBase,
+  parseLanAddress: parseLanAddress,
   probeLan: probeLan,
   checkSavedLan: checkSavedLan,
   verifyLan: verifyLan,
