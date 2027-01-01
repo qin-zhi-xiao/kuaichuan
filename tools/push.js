@@ -418,6 +418,8 @@ async function main() {
   if (only) {
     for (const name of only) {
       const matches = m.files.filter(f => f.type === 'file' && (f.name === name || path.basename(f.name) === name));
+      const dirMatch = m.files.some(f => f.type === 'dir' && f.name === name);
+      if (dirMatch) continue; // 显式点名的目录：只用于先建文件夹
       if (matches.length !== 1) throw new Error('文件选择必须唯一，请用完整相对路径：' + name);
     }
   }
@@ -442,6 +444,9 @@ async function main() {
   // 页面必须在最前面：navigator.clipboard.writeText 在失焦的标签页里会一直挂着不返回，
   // 表现就是「重写 xxx」之后 timeout Runtime.evaluate。
   await cdp.send('Page.bringToFront').catch(() => {});
+  // 窗口被其他程序挡住时 document 会失焦，clipboard.writeText 直接抛
+  // "Document is not focused"；焦点模拟让编辑器在后台也能正常收粘贴。
+  await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
   await cdp.send('Runtime.enable');
   await cdp.js(`if(!document.querySelector('.file-tree-container')?.offsetWidth) document.querySelector('.editor-header-icon')?.click()`);
   await sleep(900);
