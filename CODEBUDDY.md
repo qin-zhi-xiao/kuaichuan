@@ -90,7 +90,7 @@ cd pc; cargo build --release        # 产物 pc/target/release/kuaichuan.exe
 ## 版本号（已统一为 1.6.0-rc.11）
 
 `pc/Cargo.toml`（`pc/src/main.rs` 的 `VERSION` 用 `env!("CARGO_PKG_VERSION")` 取它）为 **1.6.0-rc.11**；
-小程序构建号 `src/pages/index/index.js` 的 `build` 为 **1.19.0**。
+小程序构建号 `src/pages/index/index.js` 的 `build` 为 **1.19.1**。
 `node tools/check-versions.cjs` 是版本闸门：校验 README/CODEBUDDY、`releases/` 产物名与 md5、exe 内版本串、
 Rust 模块是否接入 `main.rs`、打包脚本默认 Label、小程序下载页版本与原生启动脚本。
 `tools/package-candidate.ps1` 打包前会自动调用它（不一致即中止）。

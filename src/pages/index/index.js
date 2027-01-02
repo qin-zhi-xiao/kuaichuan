@@ -28,7 +28,7 @@ Page({
     taskStats: {},
     myDevices: [],
     // 构建标记：手机上看到的这行字就是「现在跑的是哪一版」
-    build: '1.19.0'
+    build: '1.19.1'
   },
 
   onLoad: function (options) {
@@ -89,7 +89,7 @@ Page({
       var why = st.reason || '电脑当前不在线';
       wx.showModal({
         title: '连不上电脑',
-        content: why + '。请先启动电脑上的 kuaichuan.exe，确认手机和电脑在同一 Wi-Fi，再到「配置连接」核对地址与配对码。',
+        content: why + '。请先启动电脑上的 kuaichuan.exe，确认手机和电脑在同一 Wi-Fi，再到「连接电脑」核对地址与配对码。',
         confirmText: '去配置',
         cancelText: '知道了',
         success: function (r) {

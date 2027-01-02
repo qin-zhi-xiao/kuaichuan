@@ -19,7 +19,7 @@
   </view>
 </view>
 
-<!-- 添加设备：同一 Wi-Fi 下直连电脑 -->
+<!-- 连接电脑：同一 Wi-Fi 下直连 -->
 <view class="page" wx:elif="{{stage === 'add'}}">
   <view class="inner">
   <view class="stack">
@@ -27,9 +27,9 @@
       <view class="btn-ghost" style="min-width:0;padding:10rpx 22rpx" bindtap="backSetup">‹ 返回</view>
     </view>
 
-    <view class="title-lg">添加设备</view>
+    <view class="title-lg">连接电脑</view>
     <view class="sub" style="text-align:center;margin-top:var(--sp-3)">
-      填写电脑地址（局域网 IP:端口或 [IPv6]:端口）和电脑控制台上的配对码
+      填写电脑端控制台显示的地址（局域网 IP:端口或 [IPv6]:端口）和配对码
     </view>
 
     <input class="input" style="margin-top:var(--sp-5)" placeholder="例如 192.168.1.10:8765"
@@ -46,13 +46,13 @@
   </view>
   </view>
 </view>
-<!-- 第二段：配置连接（还没连上电脑时） -->
+<!-- 第二段：连接电脑（还没连上电脑时） -->
 <view class="page" wx:elif="{{stage === 'setup'}}">
   <view class="inner top">
   <view class="stack">
-    <view class="title-lg">配置连接</view>
+    <view class="title-lg">连接电脑</view>
     <view class="sub" style="text-align:center;margin-top:var(--sp-3)" wx:if="{{!myDevices.length && !chosenCode && !hint}}">
-      还没有配置过电脑。在电脑上运行 kuaichuan.exe，然后点下面的「添加设备」，填地址与配对码。
+      还没有连接过电脑。在电脑上运行 kuaichuan.exe，然后点下面的「连接电脑」，填地址与配对码。
     </view>
 
     <view class="box box-press" wx:for="{{myDevices}}" wx:key="deviceCode"
@@ -71,7 +71,7 @@
     <view wx:if="{{chosenCode && taskStats.total}}" class="btn-ghost" bindtap="openTasks">
       查看上次所选电脑的本地任务（{{taskStats.total}}）
     </view>
-    <view class="btn-primary" style="margin-top:var(--sp-6)" bindtap="goAddDev">添加设备</view>
+    <view class="btn-primary" style="margin-top:var(--sp-6)" bindtap="goAddDev">连接电脑</view>
 
     <!-- 电脑端：第一次打开的人手上没有电脑可连，先让他们知道要下什么、怎么跑 -->
     <view class="box box-press" style="margin-top:var(--sp-3)" bindtap="goPc">
@@ -80,7 +80,7 @@
         <text class="sub">kuaichuan.exe ›</text>
       </view>
       <view class="sub" style="margin-top:var(--sp-1);font-size:var(--fs-sm)">
-        复制 Windows 下载链接，查看首次配对步骤
+        复制 Windows 下载链接，查看首次连接步骤
       </view>
     </view>
 
@@ -155,7 +155,7 @@
       <view class="sub" style="margin-top:var(--sp-1);font-size:var(--fs-sm)">每开一个窗口，电脑上就是一条独立的会话</view>
     </view>
 
-    <view class="btn-ghost" style="margin-top:var(--sp-7)" bindtap="backSetup">切换设备</view>
+    <view class="btn-ghost" style="margin-top:var(--sp-7)" bindtap="backSetup">切换电脑</view>
     <view class="sub" style="text-align:center;margin-top:var(--sp-1);font-size:var(--fs-xs);color:var(--c-text-5)">build {{build}}</view>
   </view>
 </view>

@@ -48,8 +48,8 @@
         <view class="pc-step">
           <text class="pc-num">3</text>
           <view class="pc-txt">
-            <view class="pc-step-t">回到手机，选择「局域网直连」</view>
-            <view class="sub pc-note">返回「配置连接」，点「添加设备」，填上面的局域网地址和配对码后点「连接」。不要把配对码发给别人。</view>
+            <view class="pc-step-t">回到手机，点「连接电脑」</view>
+            <view class="sub pc-note">填上面的电脑地址和配对码，再点「连接」。不要把配对码发给别人。</view>
           </view>
         </view>
       </view>
